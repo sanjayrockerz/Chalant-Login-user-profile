@@ -688,6 +688,23 @@ export class SafetyOrderingService implements OnModuleInit {
         unknown
       > | null;
       if (
+        evidence.state === "HANDOFF_COMPLETED" ||
+        evidence.state === "ABORTED_NO_DISPATCH"
+      ) {
+        // A duplicate reserve request must never mint a second permit after
+        // the protected response has reached a terminal handoff state. Chat's
+        // autonomous recovery finalizes the exact terminal receipt instead.
+        return {
+          operationId: operation.operationId,
+          state: evidence.state,
+          permitIssued: false,
+          failureCode:
+            evidence.state === "HANDOFF_COMPLETED"
+              ? "DISCLOSURE_ALREADY_HANDED_OFF"
+              : "DISCLOSURE_ABORTED_BEFORE_HANDOFF",
+        };
+      }
+      if (
         evidence.state === "COMMITTED" &&
         evidence.operationId === operation.operationId &&
         evidence.roomId === metadata.roomId &&
@@ -936,7 +953,11 @@ export class SafetyOrderingService implements OnModuleInit {
     };
   }
 
-  async finalizeDisclosure(caller: SafetyCaller, operationId: string) {
+  async finalizeDisclosure(
+    caller: SafetyCaller,
+    operationId: string,
+    submittedReceipt: Record<string, unknown>,
+  ) {
     if (
       caller.id !== "chat-backend-service" ||
       caller.scope !== "safety:operations:disclosure:finalize"
@@ -968,18 +989,59 @@ export class SafetyOrderingService implements OnModuleInit {
     > | null;
     const receipt = evidence.receipt;
     if (
-      evidence.state !== "COMMITTED" ||
+      evidence.state !== "HANDOFF_COMPLETED" ||
       evidence.operationId !== operationId ||
       evidence.roomId !== metadata?.roomId ||
       evidence.requesterSubject !== metadata?.requesterSubject ||
       !receipt ||
       typeof receipt !== "object" ||
       Array.isArray(receipt) ||
+      !this.sameJson(receipt, submittedReceipt) ||
       (receipt as Record<string, unknown>).kind !==
-        "CHAT_DISCLOSURE_COMMITTED" ||
+        "CHAT_DISCLOSURE_HANDOFF_COMPLETED" ||
       (receipt as Record<string, unknown>).operationId !== operationId ||
-      (receipt as Record<string, unknown>).payloadHash !==
+      (receipt as Record<string, unknown>).requestHash !==
         operation.requestHash ||
+      (receipt as Record<string, unknown>).roomId !== metadata?.roomId ||
+      (receipt as Record<string, unknown>).requesterSubject !==
+        metadata?.requesterSubject ||
+      (receipt as Record<string, unknown>).counterpartSubject !==
+        (Array.isArray(metadata?.participantSubjects)
+          ? metadata.participantSubjects.find(
+              (subject) => subject !== metadata.requesterSubject,
+            )
+          : undefined) ||
+      (receipt as Record<string, unknown>).chatRequestHash !==
+        operation.requestHash ||
+      !evidence.roomCommitReceipt ||
+      typeof evidence.roomCommitReceipt !== "object" ||
+      Array.isArray(evidence.roomCommitReceipt) ||
+      (evidence.roomCommitReceipt as Record<string, unknown>).kind !==
+        "CHAT_DISCLOSURE_COMMITTED" ||
+      (evidence.roomCommitReceipt as Record<string, unknown>).operationId !==
+        operationId ||
+      (evidence.roomCommitReceipt as Record<string, unknown>).payloadHash !==
+        operation.requestHash ||
+      (receipt as Record<string, unknown>).roomCommitReceiptHash !==
+        createHash("sha256")
+          .update(this.stableJson(evidence.roomCommitReceipt))
+          .digest("hex") ||
+      typeof (receipt as Record<string, unknown>).receiptId !== "string" ||
+      typeof (receipt as Record<string, unknown>).dispatchOwnerId !==
+        "string" ||
+      !/^[0-9a-f-]{36}$/i.test(
+        String((receipt as Record<string, unknown>).dispatchOwnerId),
+      ) ||
+      typeof (receipt as Record<string, unknown>).payloadHash !== "string" ||
+      !/^[a-f0-9]{64}$/i.test(
+        String((receipt as Record<string, unknown>).payloadHash),
+      ) ||
+      !Number.isInteger((receipt as Record<string, unknown>).byteLength) ||
+      Number((receipt as Record<string, unknown>).byteLength) < 0 ||
+      typeof (receipt as Record<string, unknown>).occurredAt !== "string" ||
+      !Number.isFinite(
+        Date.parse(String((receipt as Record<string, unknown>).occurredAt)),
+      ) ||
       !this.sameJson(
         (receipt as Record<string, unknown>).resourceKeys,
         operation.resourceKeys,
@@ -995,7 +1057,7 @@ export class SafetyOrderingService implements OnModuleInit {
       typeof (receipt as Record<string, unknown>).transactionId !== "string"
     ) {
       throw new ConflictException(
-        "Chat DISCLOSURE receipt is forged or mismatched",
+        "Chat DISCLOSURE handoff receipt is forged or mismatched",
       );
     }
 
@@ -1711,6 +1773,69 @@ export class SafetyOrderingService implements OnModuleInit {
       throw new ForbiddenException(
         "A source-owner durable no-effect receipt is required",
       );
+    }
+    if (operation.operationType === "DISCLOSURE") {
+      if (
+        caller.id !== "chat-backend-service" ||
+        caller.scope !== "safety:operations:abort" ||
+        !this.chatMatchJournal
+      ) {
+        throw new ForbiddenException(
+          "Chat terminal no-dispatch evidence is required for DISCLOSURE abort",
+        );
+      }
+      let evidence: Record<string, unknown>;
+      try {
+        evidence = await this.chatMatchJournal.verifyDisclosure(
+          receipt.operationId,
+        );
+      } catch {
+        throw new ServiceUnavailableException(
+          "Chat DISCLOSURE abort evidence is unavailable; resources remain held",
+        );
+      }
+      const terminal = evidence.receipt;
+      const metadata = operation.requestMetadata as Record<
+        string,
+        unknown
+      > | null;
+      if (
+        evidence.state !== "ABORTED_NO_DISPATCH" ||
+        evidence.operationId !== operation.id ||
+        evidence.roomId !== metadata?.roomId ||
+        evidence.requesterSubject !== metadata?.requesterSubject ||
+        !terminal ||
+        typeof terminal !== "object" ||
+        Array.isArray(terminal) ||
+        !this.sameJson(terminal, receipt) ||
+        (terminal as Record<string, unknown>).kind !== "NO_PROTECTED_EFFECT" ||
+        (terminal as Record<string, unknown>).operationId !== operation.id ||
+        (terminal as Record<string, unknown>).payloadHash !==
+          operation.requestHash ||
+        (terminal as Record<string, unknown>).noIdentityHandoff !== true ||
+        !this.sameJson(
+          (terminal as Record<string, unknown>).resourceKeys,
+          operation.resourceKeys,
+        ) ||
+        !this.sameJson(
+          (terminal as Record<string, unknown>).fenceEpochs,
+          operation.fenceEpochs,
+        ) ||
+        !this.sameJson(
+          (terminal as Record<string, unknown>).sourceRevisions,
+          operation.sourceRevisions,
+        ) ||
+        typeof (terminal as Record<string, unknown>).roomCommitReceiptHash !==
+          "string" ||
+        !/^[a-f0-9]{64}$/i.test(
+          String((terminal as Record<string, unknown>).roomCommitReceiptHash),
+        ) ||
+        typeof (terminal as Record<string, unknown>).transactionId !== "string"
+      ) {
+        throw new ConflictException(
+          "Chat DISCLOSURE no-dispatch receipt is forged or mismatched",
+        );
+      }
     }
     const releasedKeys = await this.prisma.$transaction(async (tx) => {
       await this.lockResources(tx, operation.resourceKeys);

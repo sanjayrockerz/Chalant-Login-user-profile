@@ -3,6 +3,7 @@ import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsDateString,
   IsIn,
   IsInt,
@@ -142,6 +143,104 @@ export class SafetyReceiptDto {
   @ValidateIf((_object, value) => value !== undefined)
   @Type(() => Object)
   revisions?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsString()
+  @Length(1, 64)
+  roomCommitReceiptHash?: string;
+
+  @IsOptional()
+  @IsObject()
+  @Type(() => Object)
+  fenceEpochs?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsObject()
+  @Type(() => Object)
+  sourceRevisions?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsString()
+  @Length(1, 64)
+  reasonCode?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  noIdentityHandoff?: boolean;
+
+  @IsOptional()
+  @IsDateString()
+  occurredAt?: string;
+}
+
+export class DisclosureHandoffReceiptDto {
+  @IsString()
+  @Length(1, 128)
+  receiptId!: string;
+
+  @IsString()
+  @IsIn(["CHAT_DISCLOSURE_HANDOFF_COMPLETED"])
+  kind!: string;
+
+  @IsUUID()
+  operationId!: string;
+
+  @IsUUID()
+  roomId!: string;
+
+  @IsUUID()
+  requesterSubject!: string;
+
+  @IsUUID()
+  counterpartSubject!: string;
+
+  @IsString()
+  @Length(64, 64)
+  @Matches(/^[a-f0-9]{64}$/i)
+  requestHash!: string;
+
+  @IsString()
+  @Length(64, 64)
+  @Matches(/^[a-f0-9]{64}$/i)
+  chatRequestHash!: string;
+
+  @IsString()
+  @Length(64, 64)
+  @Matches(/^[a-f0-9]{64}$/i)
+  roomCommitReceiptHash!: string;
+
+  @IsArray()
+  @ArrayMinSize(3)
+  @ArrayMaxSize(3)
+  @IsString({ each: true })
+  resourceKeys!: string[];
+
+  @IsObject()
+  @Type(() => Object)
+  fenceEpochs!: Record<string, unknown>;
+
+  @IsObject()
+  @Type(() => Object)
+  sourceRevisions!: Record<string, unknown>;
+
+  @IsUUID()
+  dispatchOwnerId!: string;
+
+  @IsString()
+  @Length(64, 64)
+  @Matches(/^[a-f0-9]{64}$/i)
+  payloadHash!: string;
+
+  @IsInt()
+  @Min(0)
+  byteLength!: number;
+
+  @IsString()
+  @Length(1, 128)
+  transactionId!: string;
+
+  @IsDateString()
+  occurredAt!: string;
 }
 
 export class SafetyOperationIdDto {

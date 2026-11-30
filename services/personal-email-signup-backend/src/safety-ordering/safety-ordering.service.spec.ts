@@ -296,4 +296,300 @@ describe("SafetyOrderingService Chat verification", () => {
       ),
     ).toBe(false);
   });
+
+  it("does not release DISCLOSURE resources from the room-commit receipt alone", async () => {
+    const prior = process.env.AUTH_DISCLOSURE_ENABLED;
+    process.env.AUTH_DISCLOSURE_ENABLED = "true";
+    const requestHash = "a".repeat(64);
+    const resources = ["account:a", "account:b", "pair:a:b"];
+    const fenceEpochs = { "account:a": "1", "account:b": "2", "pair:a:b": "3" };
+    const sourceRevisions = {
+      account: { revision: 7 },
+      profile: { revision: 8 },
+    };
+    const operation = {
+      id: operationId,
+      operationType: "DISCLOSURE",
+      callerServiceId: "chat-backend-service",
+      state: "CHECKED",
+      requestHash,
+      requestMetadata: {
+        roomId: "00000000-0000-4000-8000-000000000004",
+        requesterSubject: a,
+        participantSubjects: [a, b],
+      },
+      resourceKeys: resources,
+      fenceEpochs,
+      sourceRevisions,
+    };
+    const chatReceipt = {
+      kind: "CHAT_DISCLOSURE_COMMITTED",
+      operationId,
+      payloadHash: requestHash,
+      resourceKeys: resources,
+      fenceEpochs,
+      sourceRevisions,
+      transactionId: "123",
+    };
+    const instance = new SafetyOrderingService(
+      {
+        $transaction: jest.fn(async (callback: (tx: unknown) => unknown) =>
+          callback({}),
+        ),
+      } as unknown as AuthSafetyPrismaService,
+      undefined,
+      {
+        verifyDisclosure: jest.fn().mockResolvedValue({
+          operationId,
+          state: "COMMITTED",
+          roomId: operation.requestMetadata.roomId,
+          requesterSubject: a,
+          receipt: chatReceipt,
+        }),
+      } as never,
+    ) as any;
+    jest.spyOn(instance, "requireOperation").mockResolvedValue(operation);
+    jest.spyOn(instance, "lockResources").mockResolvedValue(
+      resources.map((resourceKey) => ({
+        resource_key: resourceKey,
+        owner_operation_id: operationId,
+        fence_epoch: BigInt(
+          fenceEpochs[resourceKey as keyof typeof fenceEpochs],
+        ),
+      })),
+    );
+    jest
+      .spyOn(instance, "lockOperation")
+      .mockResolvedValue({ id: operationId, state: "CHECKED" });
+    const release = jest.spyOn(instance, "releaseOwnedResources");
+    try {
+      await expect(
+        instance.finalizeDisclosure(
+          {
+            id: "chat-backend-service",
+            scope: "safety:operations:disclosure:finalize",
+          },
+          operationId,
+          chatReceipt,
+        ),
+      ).rejects.toThrow("handoff");
+      expect(release).not.toHaveBeenCalled();
+    } finally {
+      if (prior === undefined) delete process.env.AUTH_DISCLOSURE_ENABLED;
+      else process.env.AUTH_DISCLOSURE_ENABLED = prior;
+    }
+  });
+
+  it("accepts an exact terminal handoff receipt for DISCLOSURE resource release", async () => {
+    const prior = process.env.AUTH_DISCLOSURE_ENABLED;
+    process.env.AUTH_DISCLOSURE_ENABLED = "true";
+    const requestHash = "a".repeat(64);
+    const resources = ["account:a", "account:b", "pair:a:b"];
+    const fenceEpochs = { "account:a": "1", "account:b": "2", "pair:a:b": "3" };
+    const sourceRevisions = {
+      account: { revision: 7 },
+      profile: { revision: 8 },
+    };
+    const roomId = "00000000-0000-4000-8000-000000000004";
+    const operation = {
+      id: operationId,
+      operationType: "DISCLOSURE",
+      callerServiceId: "chat-backend-service",
+      state: "CHECKED",
+      requestHash,
+      requestMetadata: {
+        roomId,
+        requesterSubject: a,
+        participantSubjects: [a, b],
+      },
+      resourceKeys: resources,
+      fenceEpochs,
+      sourceRevisions,
+    };
+    const roomCommitReceipt = {
+      kind: "CHAT_DISCLOSURE_COMMITTED",
+      operationId,
+      payloadHash: requestHash,
+      resourceKeys: resources,
+      fenceEpochs,
+      sourceRevisions,
+      transactionId: "123",
+    };
+    const canonical = (value: unknown): string => {
+      if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+      if (value && typeof value === "object") {
+        return `{${Object.keys(value)
+          .sort()
+          .map(
+            (key) =>
+              `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`,
+          )
+          .join(",")}}`;
+      }
+      return JSON.stringify(value);
+    };
+    const { createHash } = await import("crypto");
+    const terminalReceipt = {
+      receiptId: `${operationId}:handoff`,
+      kind: "CHAT_DISCLOSURE_HANDOFF_COMPLETED",
+      operationId,
+      roomId,
+      requesterSubject: a,
+      counterpartSubject: b,
+      requestHash,
+      chatRequestHash: requestHash,
+      roomCommitReceiptHash: createHash("sha256")
+        .update(canonical(roomCommitReceipt))
+        .digest("hex"),
+      resourceKeys: resources,
+      fenceEpochs,
+      sourceRevisions,
+      dispatchOwnerId: "00000000-0000-4000-8000-000000000005",
+      payloadHash: "c".repeat(64),
+      byteLength: 42,
+      transactionId: "124",
+      occurredAt: "2026-11-29T12:00:00.000Z",
+    };
+    const prisma = {
+      $transaction: jest.fn(async (callback: (tx: unknown) => unknown) =>
+        callback({
+          safetyOperation: { update: jest.fn() },
+        }),
+      ),
+    };
+    const instance = new SafetyOrderingService(
+      prisma as unknown as AuthSafetyPrismaService,
+      undefined,
+      {
+        verifyDisclosure: jest.fn().mockResolvedValue({
+          operationId,
+          state: "HANDOFF_COMPLETED",
+          roomId,
+          requesterSubject: a,
+          counterpartSubject: b,
+          requestHash,
+          resourceKeys: resources,
+          fenceEpochs,
+          sourceRevisions,
+          receipt: terminalReceipt,
+          roomCommitReceipt,
+        }),
+      } as never,
+    ) as any;
+    jest.spyOn(instance, "requireOperation").mockResolvedValue(operation);
+    jest.spyOn(instance, "lockResources").mockResolvedValue(
+      resources.map((resourceKey) => ({
+        resource_key: resourceKey,
+        owner_operation_id: operationId,
+        fence_epoch: BigInt(
+          fenceEpochs[resourceKey as keyof typeof fenceEpochs],
+        ),
+      })),
+    );
+    jest.spyOn(instance, "lockOperation").mockResolvedValue({
+      id: operationId,
+      state: "CHECKED",
+      chatReceipt: null,
+    });
+    const release = jest
+      .spyOn(instance, "releaseOwnedResources")
+      .mockResolvedValue(undefined);
+    jest.spyOn(instance, "advanceWaiters").mockResolvedValue(undefined);
+    jest
+      .spyOn(instance, "getOperation")
+      .mockResolvedValue({ operationId, state: "FINALIZED" });
+    try {
+      await expect(
+        instance.finalizeDisclosure(
+          {
+            id: "chat-backend-service",
+            scope: "safety:operations:disclosure:finalize",
+          },
+          operationId,
+          { ...terminalReceipt, payloadHash: "d".repeat(64) },
+        ),
+      ).rejects.toThrow("handoff");
+      expect(release).not.toHaveBeenCalled();
+      await expect(
+        instance.finalizeDisclosure(
+          {
+            id: "chat-backend-service",
+            scope: "safety:operations:disclosure:finalize",
+          },
+          operationId,
+          terminalReceipt,
+        ),
+      ).resolves.toMatchObject({ state: "FINALIZED" });
+      expect(release).toHaveBeenCalledWith(
+        expect.anything(),
+        operationId,
+        resources,
+      );
+    } finally {
+      if (prior === undefined) delete process.env.AUTH_DISCLOSURE_ENABLED;
+      else process.env.AUTH_DISCLOSURE_ENABLED = prior;
+    }
+  });
+
+  it("does not release DISCLOSURE resources from a caller-supplied no-effect receipt", async () => {
+    const resources = ["account:a", "account:b", "pair:a:b"];
+    const roomId = "00000000-0000-4000-8000-000000000004";
+    const operation = {
+      id: operationId,
+      operationType: "DISCLOSURE",
+      callerServiceId: "chat-backend-service",
+      state: "CHECKED",
+      requestHash: "a".repeat(64),
+      requestMetadata: {
+        roomId,
+        requesterSubject: a,
+        participantSubjects: [a, b],
+      },
+      resourceKeys: resources,
+      fenceEpochs: { "account:a": "1", "account:b": "2", "pair:a:b": "3" },
+      sourceRevisions: { source: "7" },
+    };
+    const receipt = {
+      receiptId: `${operationId}:no-dispatch`,
+      operationId,
+      resourceKeys: resources,
+      kind: "NO_PROTECTED_EFFECT",
+      transactionId: "9",
+      payloadHash: operation.requestHash,
+      committedAt: "2026-11-29T12:00:00.000Z",
+      occurredAt: "2026-11-29T12:00:00.000Z",
+      noIdentityHandoff: true,
+      roomCommitReceiptHash: "b".repeat(64),
+      fenceEpochs: operation.fenceEpochs,
+      sourceRevisions: operation.sourceRevisions,
+    };
+    const tx = jest.fn();
+    const instance = new SafetyOrderingService(
+      {
+        safetyOperation: { findUnique: jest.fn().mockResolvedValue(operation) },
+        $transaction: tx,
+      } as unknown as AuthSafetyPrismaService,
+      undefined,
+      {
+        verifyDisclosure: jest.fn().mockResolvedValue({
+          operationId,
+          state: "COMMITTED",
+          roomId,
+          requesterSubject: a,
+          receipt,
+        }),
+      } as never,
+    );
+    await expect(
+      instance.abort(
+        {
+          id: "chat-backend-service",
+          audience: "auth-safety-ordering",
+          scope: "safety:operations:abort",
+        },
+        receipt as never,
+      ),
+    ).rejects.toThrow("no-dispatch");
+    expect(tx).not.toHaveBeenCalled();
+  });
 });

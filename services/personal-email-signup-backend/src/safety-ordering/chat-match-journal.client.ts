@@ -1,6 +1,7 @@
 import {
   ConflictException,
   Injectable,
+  Logger,
   Optional,
   ServiceUnavailableException,
 } from "@nestjs/common";
@@ -38,6 +39,8 @@ export interface ChatDisclosureBinding {
 
 @Injectable()
 export class ChatMatchJournalClient {
+  private readonly logger = new Logger(ChatMatchJournalClient.name);
+
   constructor(
     private readonly config: ConfigService,
     @Optional() private readonly fetchImpl: typeof fetch = fetch,
@@ -160,9 +163,34 @@ export class ChatMatchJournalClient {
     if (
       result.operationId !== operationId ||
       typeof result.state !== "string" ||
-      !["COMMITTED", "ABORTED"].includes(result.state)
+      ![
+        "COMMITTED",
+        "ABORTED",
+        "HANDOFF_COMPLETED",
+        "ABORTED_NO_DISPATCH",
+      ].includes(result.state)
     ) {
       throw new ConflictException("Chat returned invalid DISCLOSURE receipt");
+    }
+    if (
+      (result.state === "HANDOFF_COMPLETED" &&
+        (!result.receipt ||
+          typeof result.receipt !== "object" ||
+          (result.receipt as Record<string, unknown>).kind !==
+            "CHAT_DISCLOSURE_HANDOFF_COMPLETED" ||
+          !result.roomCommitReceipt ||
+          typeof result.roomCommitReceipt !== "object" ||
+          (result.roomCommitReceipt as Record<string, unknown>).kind !==
+            "CHAT_DISCLOSURE_COMMITTED")) ||
+      (result.state === "ABORTED_NO_DISPATCH" &&
+        (!result.receipt ||
+          typeof result.receipt !== "object" ||
+          (result.receipt as Record<string, unknown>).kind !==
+            "NO_PROTECTED_EFFECT"))
+    ) {
+      throw new ConflictException(
+        "Chat returned a DISCLOSURE state without its matching terminal receipt",
+      );
     }
     return result;
   }
@@ -217,12 +245,55 @@ export class ChatMatchJournalClient {
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(3_000),
       });
-    } catch {
+    } catch (error) {
+      const failure = error as {
+        name?: unknown;
+        cause?: { code?: unknown; name?: unknown };
+      };
+      const operationId =
+        body &&
+        typeof body === "object" &&
+        !Array.isArray(body) &&
+        typeof (body as Record<string, unknown>).operationId === "string"
+          ? (body as Record<string, unknown>).operationId
+          : "unknown";
+      this.logger.error(
+        JSON.stringify({
+          event: "chat_journal.transport_failure",
+          operationId,
+          path,
+          errorType:
+            typeof failure?.name === "string" ? failure.name : "unknown",
+          causeType:
+            typeof failure?.cause?.name === "string"
+              ? failure.cause.name
+              : undefined,
+          causeCode:
+            typeof failure?.cause?.code === "string"
+              ? failure.cause.code
+              : undefined,
+        }),
+      );
       throw new ServiceUnavailableException(
         "Chat MATCH journal outcome is unknown; retry the same operation ID",
       );
     }
     if (!response.ok) {
+      const operationId =
+        body &&
+        typeof body === "object" &&
+        !Array.isArray(body) &&
+        typeof (body as Record<string, unknown>).operationId === "string"
+          ? (body as Record<string, unknown>).operationId
+          : "unknown";
+      this.logger.warn(
+        JSON.stringify({
+          event: "chat_journal.http_failure",
+          operationId,
+          path,
+          status: response.status,
+        }),
+      );
       if (response.status === 409)
         throw new ConflictException(
           "Chat MATCH journal rejected conflicting evidence",
@@ -233,6 +304,21 @@ export class ChatMatchJournalClient {
     }
     const value: unknown = await response.json().catch(() => null);
     if (!value || typeof value !== "object" || Array.isArray(value)) {
+      const operationId =
+        body &&
+        typeof body === "object" &&
+        !Array.isArray(body) &&
+        typeof (body as Record<string, unknown>).operationId === "string"
+          ? (body as Record<string, unknown>).operationId
+          : "unknown";
+      this.logger.error(
+        JSON.stringify({
+          event: "chat_journal.invalid_response",
+          operationId,
+          path,
+          status: response.status,
+        }),
+      );
       throw new ServiceUnavailableException(
         "Chat MATCH journal response is invalid",
       );

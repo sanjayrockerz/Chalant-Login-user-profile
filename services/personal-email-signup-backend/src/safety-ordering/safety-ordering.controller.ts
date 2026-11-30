@@ -14,6 +14,7 @@ import {
 } from "@nestjs/common";
 import {
   CreateSafetyOperationDto,
+  DisclosureHandoffReceiptDto,
   DisclosureReservationDto,
   MatchReservationDto,
   SafetyDenyDto,
@@ -217,17 +218,26 @@ export class SafetyOrderingController {
   @HttpCode(HttpStatus.OK)
   async finalizeDisclosure(
     @Param("operationId", new ParseUUIDPipe()) operationId: string,
+    @Body() receipt: DisclosureHandoffReceiptDto,
     @Headers() headers: Record<string, string | string[] | undefined>,
   ) {
+    if (receipt.operationId !== operationId)
+      throw new BadRequestException(
+        "Handoff receipt operation ID does not match route",
+      );
     const path = `${BASE_PATH}/${operationId}/finalize-disclosure`;
     const caller = await this.authorize(
       "POST",
       path,
-      null,
+      receipt,
       headers,
       "safety:operations:disclosure:finalize",
     );
-    return this.safety.finalizeDisclosure(caller, operationId);
+    return this.safety.finalizeDisclosure(
+      caller,
+      operationId,
+      receipt as unknown as Record<string, unknown>,
+    );
   }
 
   @Post(":operationId/abort-match")
