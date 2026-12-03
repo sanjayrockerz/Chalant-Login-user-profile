@@ -17,6 +17,7 @@ import {
   DisclosureHandoffReceiptDto,
   DisclosureReservationDto,
   MatchReservationDto,
+  MatchAbortReceiptV1Dto,
   SafetyDenyDto,
   SafetyRecoveryRequiredDto,
   SafetyReceiptDto,
@@ -255,6 +256,27 @@ export class SafetyOrderingController {
       "safety:operations:abort",
     );
     return this.safety.abortMatch(caller, operationId);
+  }
+
+  @Post("match-abort-receipts-v1")
+  @HttpCode(HttpStatus.OK)
+  async abortMatchWithReceiptV1(
+    @Body() body: MatchAbortReceiptV1Dto,
+    @Headers() headers: Record<string, string | string[] | undefined>,
+  ) {
+    const path = `${BASE_PATH}/match-abort-receipts-v1`;
+    const caller = await this.authorize(
+      "POST",
+      path,
+      body,
+      headers,
+      "safety:operations:abort",
+    );
+    return this.safety.abortMatchWithReceiptV1(
+      caller,
+      body.operationId,
+      body.receiptHash,
+    );
   }
 
   @Post(":operationId/abort")

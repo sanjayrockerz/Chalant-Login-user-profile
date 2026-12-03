@@ -66,6 +66,27 @@ interface WaiterSnapshot {
   ticket: bigint;
 }
 
+interface ChatAbortParticipant {
+  authSubject: string;
+  searchId: string;
+  generation: string;
+  originatingSessionId: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isChatAbortParticipant(value: unknown): value is ChatAbortParticipant {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.authSubject === "string" &&
+    typeof value.searchId === "string" &&
+    typeof value.generation === "string" &&
+    typeof value.originatingSessionId === "string"
+  );
+}
+
 @Injectable()
 export class SafetyOrderingService implements OnModuleInit {
   constructor(
@@ -75,6 +96,17 @@ export class SafetyOrderingService implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
+    this.matchAbortReceiptV1Enabled();
+    if (
+      process.env.NODE_ENV === "production" &&
+      process.env.AUTH_MATCH_SOURCE_CHECK_ENABLED === "true" &&
+      process.env.AUTH_MATCH_COMMITMENT_ENABLED === "true" &&
+      process.env.AUTH_MATCH_ABORT_RECEIPT_V1_ENABLED !== "true"
+    ) {
+      throw new ServiceUnavailableException(
+        "Production MATCH requires the authenticated terminal abort receipt protocol v1",
+      );
+    }
     if (!this.disclosureEnabled()) return;
     const privateKey = process.env.AUTH_DISCLOSURE_PERMIT_PRIVATE_KEY?.replace(
       /\\n/g,
@@ -343,6 +375,10 @@ export class SafetyOrderingService implements OnModuleInit {
     const commandHash = createHash("sha256")
       .update(this.stableJson(metadata))
       .digest("hex");
+    await b2c9TestFaultPoint(
+      "auth.match.reserve.after-chat-proposal-inspect",
+      input.operationId,
+    );
     const operation = await this.createOperation(
       caller,
       {
@@ -352,6 +388,10 @@ export class SafetyOrderingService implements OnModuleInit {
         commandHash,
       },
       metadata,
+    );
+    await b2c9TestFaultPoint(
+      "auth.match.reserve.after-operation-create",
+      input.operationId,
     );
 
     if (operation.state === "CHECKED") {
@@ -1146,31 +1186,48 @@ export class SafetyOrderingService implements OnModuleInit {
       return this.getOperation(input.operationId, caller);
     }
 
-    try {
-      await this.prisma.$transaction(
-        async (tx) => {
-          await tx.safetyOperation.create({
-            data: {
-              id: input.operationId,
-              requestHash,
-              operationType: type,
-              callerServiceId: caller.id,
-              subjects,
-              resourceKeys,
-              ...(requestMetadata
-                ? { requestMetadata: this.jsonValue(requestMetadata) }
-                : {}),
-              state: "REQUESTED",
-            },
-          });
+    let created = false;
+    let racedState: SafetyOperationState | undefined;
+    await this.prisma.$transaction(
+      async (tx) => {
+        await this.lockOperationIdentity(tx, input.operationId);
+        const raced = await tx.safetyOperation.findUnique({
+          where: { id: input.operationId },
+        });
+        if (raced) {
+          if (
+            raced.requestHash !== requestHash ||
+            raced.callerServiceId !== caller.id
+          ) {
+            throw new ConflictException(
+              "Operation ID was reused with different arguments",
+            );
+          }
+          racedState = raced.state;
+          return;
+        }
+        await tx.safetyOperation.create({
+          data: {
+            id: input.operationId,
+            requestHash,
+            operationType: type,
+            callerServiceId: caller.id,
+            subjects,
+            resourceKeys,
+            ...(requestMetadata
+              ? { requestMetadata: this.jsonValue(requestMetadata) }
+              : {}),
+            state: "REQUESTED",
+          },
+        });
 
-          // Ticket allocation locks the same resource rows as grant checks.
-          // All code paths take those locks in lexical order.
-          const waiterTickets: Record<string, string> = {};
-          for (const resourceKey of resourceKeys) {
-            const ticketRows = await tx.$queryRaw<
-              Array<{ next_ticket: bigint }>
-            >(Prisma.sql`
+        // Ticket allocation locks the same resource rows as grant checks.
+        // All code paths take those locks in lexical order.
+        const waiterTickets: Record<string, string> = {};
+        for (const resourceKey of resourceKeys) {
+          const ticketRows = await tx.$queryRaw<
+            Array<{ next_ticket: bigint }>
+          >(Prisma.sql`
               INSERT INTO safety_resources (resource_key, next_ticket, fence_epoch, updated_at)
               VALUES (${resourceKey}, 1, 0, CURRENT_TIMESTAMP)
               ON CONFLICT (resource_key) DO UPDATE
@@ -1178,52 +1235,35 @@ export class SafetyOrderingService implements OnModuleInit {
                     updated_at = CURRENT_TIMESTAMP
               RETURNING next_ticket
             `);
-            const ticket = ticketRows[0]?.next_ticket;
-            if (ticket === undefined) {
-              throw new ServiceUnavailableException(
-                "Could not allocate a durable resource waiter ticket",
-              );
-            }
-            await tx.safetyOperationWaiter.create({
-              data: {
-                operationId: input.operationId,
-                resourceKey,
-                ticket,
-              },
-            });
-            waiterTickets[resourceKey] = ticket.toString();
+          const ticket = ticketRows[0]?.next_ticket;
+          if (ticket === undefined) {
+            throw new ServiceUnavailableException(
+              "Could not allocate a durable resource waiter ticket",
+            );
           }
-          await tx.safetyOperation.update({
-            where: { id: input.operationId },
-            data: { waiterTickets },
+          await tx.safetyOperationWaiter.create({
+            data: {
+              operationId: input.operationId,
+              resourceKey,
+              ticket,
+            },
           });
-        },
-        {
-          ...TRANSACTION_OPTIONS,
-          isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
-        },
-      );
-    } catch (error) {
-      if (this.isOperationIdConflict(error)) {
-        const raced = await this.prisma.safetyOperation.findUnique({
-          where: { id: input.operationId },
-        });
-        if (
-          raced?.requestHash === requestHash &&
-          raced.callerServiceId === caller.id
-        ) {
-          if (raced.state === "REQUESTED")
-            await this.tryGrant(input.operationId);
-          return this.getOperation(input.operationId, caller);
+          waiterTickets[resourceKey] = ticket.toString();
         }
-        throw new ConflictException(
-          "Operation ID was reused with different arguments",
-        );
-      }
-      throw error;
-    }
+        await tx.safetyOperation.update({
+          where: { id: input.operationId },
+          data: { waiterTickets },
+        });
+        created = true;
+      },
+      {
+        ...TRANSACTION_OPTIONS,
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+      },
+    );
 
-    await this.tryGrant(input.operationId);
+    if (created || racedState === "REQUESTED")
+      await this.tryGrant(input.operationId);
     const operation = await this.getOperation(input.operationId, caller);
     if (operation.state === "HELD") {
       await b2c9TestFaultPoint(
@@ -1232,6 +1272,15 @@ export class SafetyOrderingService implements OnModuleInit {
       );
     }
     return operation;
+  }
+
+  private async lockOperationIdentity(
+    tx: Prisma.TransactionClient,
+    operationId: string,
+  ): Promise<void> {
+    await tx.$queryRaw(Prisma.sql`
+      SELECT pg_advisory_xact_lock(hashtextextended(${operationId}, 0))::text AS lock_result
+    `);
   }
 
   async getOperation(operationId: string, caller: SafetyCaller) {
@@ -1591,6 +1640,11 @@ export class SafetyOrderingService implements OnModuleInit {
     ) {
       throw new ForbiddenException("Chat MATCH abort scope is required");
     }
+    if (this.matchAbortReceiptV1Enabled()) {
+      throw new ServiceUnavailableException(
+        "Receipt-less MATCH abort is disabled by the terminal receipt protocol",
+      );
+    }
     const operation = await this.requireOperation(operationId);
     if (operation.operationType !== "MATCH") {
       throw new UnprocessableEntityException(
@@ -1674,6 +1728,322 @@ export class SafetyOrderingService implements OnModuleInit {
     );
     await this.advanceWaiters(releasedKeys);
     return this.getOperation(operationId, caller);
+  }
+
+  async abortMatchWithReceiptV1(
+    caller: SafetyCaller,
+    operationId: string,
+    receiptHash: string,
+  ) {
+    if (
+      caller.id !== "chat-backend-service" ||
+      caller.scope !== "safety:operations:abort"
+    ) {
+      throw new ForbiddenException("Chat MATCH abort scope is required");
+    }
+    if (!this.matchAbortReceiptV1Enabled()) {
+      throw new ServiceUnavailableException(
+        "MATCH terminal receipt protocol v1 is disabled",
+      );
+    }
+    if (!/^[a-f0-9]{64}$/i.test(receiptHash)) {
+      throw new UnprocessableEntityException(
+        "A canonical terminal receipt hash is required",
+      );
+    }
+    if (!this.chatMatchJournal) {
+      throw new ServiceUnavailableException(
+        "Chat MATCH journal verifier is unavailable",
+      );
+    }
+
+    // This authenticated Chat read is deliberately outside the locked Auth transaction.
+    const { evidence, receipt } =
+      await this.chatMatchJournal.verifyAbortReceiptV1(
+        operationId,
+        receiptHash.toLowerCase(),
+      );
+    if (typeof receipt.terminalSource !== "string") {
+      throw new ConflictException(
+        "Chat terminal receipt has no terminal source",
+      );
+    }
+    const rawParticipants = receipt.participants;
+    if (!Array.isArray(rawParticipants)) {
+      throw new ConflictException(
+        "Chat terminal receipt has no participant binding",
+      );
+    }
+    const validatedParticipants = rawParticipants.filter(
+      isChatAbortParticipant,
+    );
+    if (
+      validatedParticipants.length !== 2 ||
+      validatedParticipants.length !== rawParticipants.length
+    ) {
+      throw new ConflictException(
+        "Chat terminal receipt participant binding is invalid",
+      );
+    }
+    const participants = validatedParticipants
+      .map((participant) => ({
+        authSubject: participant.authSubject.toLowerCase(),
+        searchId: participant.searchId.toLowerCase(),
+        generation: BigInt(participant.generation).toString(),
+        originatingSessionId: participant.originatingSessionId.toLowerCase(),
+      }))
+      .sort((left, right) => left.authSubject.localeCompare(right.authSubject));
+    const subjects = participants.map(({ authSubject }) => authSubject);
+    const resourceKeys = [
+      `account:${subjects[0]}`,
+      `account:${subjects[1]}`,
+      `pair:${subjects[0]}:${subjects[1]}`,
+    ].sort();
+    if (
+      receipt.operationId !== operationId ||
+      receipt.proposalId !== operationId ||
+      evidence.proposalId !== operationId ||
+      !this.sameJson(receipt.resourceKeys, resourceKeys) ||
+      !this.sameJson(receipt.subjects, subjects) ||
+      !this.sameJson(
+        receipt.searchIds,
+        participants.map(({ searchId }) => searchId),
+      ) ||
+      !this.sameJson(
+        receipt.generations,
+        participants.map(({ generation }) => generation),
+      ) ||
+      receipt.proposalState !==
+        (receipt.terminalSource === "C17_REJECTION" ? "REJECTED" : "STALE")
+    ) {
+      throw new ConflictException(
+        "Chat terminal receipt does not match the exact MATCH operation binding",
+      );
+    }
+    if (receipt.terminalSource.startsWith("SEARCH_")) {
+      const transition = isRecord(receipt.terminalEvidence)
+        ? receipt.terminalEvidence
+        : null;
+      if (
+        !transition ||
+        typeof transition.searchId !== "string" ||
+        typeof transition.generation !== "string" ||
+        typeof transition.state !== "string" ||
+        typeof transition.terminalAt !== "string"
+      ) {
+        throw new ConflictException(
+          "Chat lifecycle abort receipt lacks the exact terminal search transition",
+        );
+      }
+      const matchesParticipant =
+        transition &&
+        participants.some(
+          (participant) =>
+            participant.searchId === transition.searchId &&
+            participant.generation === transition.generation,
+        );
+      if (
+        !matchesParticipant ||
+        !["CANCELLED", "EXPIRED"].includes(transition.state)
+      ) {
+        throw new ConflictException(
+          "Chat lifecycle abort receipt lacks the exact terminal search transition",
+        );
+      }
+    } else if (receipt.terminalSource === "C17_REJECTION" && !evidence) {
+      throw new ConflictException(
+        "C17 abort receipt has no verified terminal journal evidence",
+      );
+    }
+
+    const terminalRequestHash = createHash("sha256")
+      .update(
+        this.stableJson({
+          kind: "AUTH_MATCH_ABORT_TOMBSTONE_V1",
+          receiptHash,
+          operationId,
+        }),
+      )
+      .digest("hex");
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      // Match reservation creation and receipt consumption serialize on this
+      // operation key before taking the same lexical resource row locks.
+      await tx.$queryRaw(Prisma.sql`
+        SELECT pg_advisory_xact_lock(hashtextextended(${operationId}, 0))::text AS lock_result
+      `);
+      for (const resourceKey of resourceKeys) {
+        await tx.$executeRaw(Prisma.sql`
+          INSERT INTO safety_resources (resource_key, next_ticket, fence_epoch, updated_at)
+          VALUES (${resourceKey}, 0, 0, CURRENT_TIMESTAMP)
+          ON CONFLICT (resource_key) DO NOTHING
+        `);
+      }
+      const resources = await this.lockResources(tx, resourceKeys);
+      const lockedRows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+        SELECT id FROM safety_operations WHERE id = ${operationId}::uuid FOR UPDATE
+      `);
+      const existing = lockedRows.length
+        ? await tx.safetyOperation.findUnique({ where: { id: operationId } })
+        : null;
+
+      if (!existing) {
+        if (receipt.terminalSource === "C17_REJECTION") {
+          throw new ConflictException(
+            "C17 rejection cannot tombstone an operation without its Auth reservation",
+          );
+        }
+        await tx.safetyOperation.create({
+          data: {
+            id: operationId,
+            requestHash: terminalRequestHash,
+            operationType: "MATCH",
+            callerServiceId: "chat-backend-service",
+            subjects,
+            resourceKeys,
+            requestMetadata: this.jsonValue({
+              proposalId: operationId,
+              chatOperationId: receipt.chatOperationId,
+              participants,
+              terminalTombstoneVersion: 1,
+            }),
+            state: "FINALIZED",
+            chatReceipt: this.jsonValue(receipt),
+            failureCode: "MATCH_ABORTED",
+          },
+        });
+        return { releasedKeys: [] as string[], createdTombstone: true };
+      }
+
+      this.assertAbortMatchesAuthOperation(
+        existing,
+        receipt,
+        subjects,
+        resourceKeys,
+        participants,
+      );
+      if (
+        receipt.terminalSource === "C17_REJECTION" &&
+        (!this.sameJson(receipt.fenceEpochs, existing.fenceEpochs) ||
+          !this.sameJson(receipt.sourceRevisions, existing.sourceRevisions))
+      ) {
+        throw new ConflictException(
+          "C17 abort receipt does not match the issued Auth fencing permit",
+        );
+      }
+      if (existing.state === "FINALIZED") {
+        if (this.sameJson(existing.chatReceipt, receipt)) {
+          return { releasedKeys: [] as string[], createdTombstone: false };
+        }
+        throw new ConflictException(
+          "A finalized MATCH has conflicting terminal evidence",
+        );
+      }
+      if (["CHAT_COMMITTED", "SOURCE_COMMITTED"].includes(existing.state)) {
+        throw new ConflictException("A committed MATCH cannot be aborted");
+      }
+      if (
+        ![
+          "REQUESTED",
+          "HELD",
+          "CHECKED",
+          "RECOVERY_REQUIRED",
+          "CHAT_ABORTED",
+          "DENIED",
+        ].includes(existing.state)
+      ) {
+        throw new ConflictException(
+          "MATCH is not in an abortable terminal state",
+        );
+      }
+      const ownedCount = resources.filter(
+        (resource) => resource.owner_operation_id === operationId,
+      ).length;
+      if (ownedCount !== 0 && ownedCount !== resourceKeys.length) {
+        throw new ConflictException(
+          "MATCH owns only part of its canonical resource fence",
+        );
+      }
+      await tx.safetyOperationWaiter.deleteMany({ where: { operationId } });
+      await tx.safetyOperation.update({
+        where: { id: operationId },
+        data: {
+          state: "CHAT_ABORTED",
+          chatReceipt: this.jsonValue(receipt),
+          failureCode: "MATCH_ABORTED",
+        },
+      });
+      await tx.safetyOperation.update({
+        where: { id: operationId },
+        data: { state: "FINALIZED" },
+      });
+      if (ownedCount === resourceKeys.length) {
+        await this.releaseOwnedResources(tx, operationId, resourceKeys);
+        return { releasedKeys: resourceKeys, createdTombstone: false };
+      }
+      return { releasedKeys: resourceKeys, createdTombstone: false };
+    }, TRANSACTION_OPTIONS);
+    await b2c9TestFaultPoint(
+      "auth.match.abort-receipt.finalized.before-response",
+      operationId,
+    );
+    await this.advanceWaiters(outcome.releasedKeys);
+    return this.getOperation(operationId, caller);
+  }
+
+  private assertAbortMatchesAuthOperation(
+    operation: {
+      operationType: SafetyOperationType;
+      callerServiceId: string;
+      subjects: string[];
+      resourceKeys: string[];
+      requestMetadata: Prisma.JsonValue | null;
+    },
+    receipt: Record<string, unknown>,
+    subjects: string[],
+    resourceKeys: string[],
+    participants: Array<{
+      authSubject: string;
+      searchId: string;
+      generation: string;
+      originatingSessionId: string;
+    }>,
+  ) {
+    if (
+      operation.operationType !== "MATCH" ||
+      operation.callerServiceId !== "chat-backend-service" ||
+      !this.sameJson([...operation.subjects].sort(), subjects) ||
+      !this.sameJson([...operation.resourceKeys].sort(), resourceKeys)
+    ) {
+      throw new ConflictException(
+        "Chat terminal receipt conflicts with the Auth MATCH reservation",
+      );
+    }
+    const metadata = operation.requestMetadata;
+    if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+      throw new ConflictException(
+        "Auth MATCH reservation lacks immutable proposal metadata",
+      );
+    }
+    const value = metadata as Record<string, unknown>;
+    if (
+      value.proposalId !== receipt.proposalId ||
+      value.chatOperationId !== receipt.chatOperationId ||
+      !this.sameJson(value.participants, participants)
+    ) {
+      throw new ConflictException(
+        "Chat terminal receipt conflicts with the Auth proposal binding",
+      );
+    }
+  }
+
+  private matchAbortReceiptV1Enabled(): boolean {
+    const value = process.env.AUTH_MATCH_ABORT_RECEIPT_V1_ENABLED;
+    if (value !== undefined && value !== "true" && value !== "false") {
+      throw new ServiceUnavailableException(
+        "AUTH_MATCH_ABORT_RECEIPT_V1_ENABLED must be exactly true or false",
+      );
+    }
+    return value === "true";
   }
 
   async deny(
@@ -2669,19 +3039,5 @@ export class SafetyOrderingService implements OnModuleInit {
       return JSON.stringify(value);
     };
     return stable(left) === stable(right);
-  }
-
-  private isOperationIdConflict(error: unknown): boolean {
-    if (
-      !(error instanceof Prisma.PrismaClientKnownRequestError) ||
-      error.code !== "P2002"
-    ) {
-      return false;
-    }
-    const target = error.meta?.target;
-    if (Array.isArray(target)) return target.includes("id");
-    return (
-      typeof target === "string" && target.includes("safety_operations_pkey")
-    );
   }
 }

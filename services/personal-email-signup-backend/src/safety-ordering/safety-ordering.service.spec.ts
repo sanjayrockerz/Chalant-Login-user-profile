@@ -1,4 +1,4 @@
-import { ForbiddenException } from "@nestjs/common";
+import { ConflictException, ForbiddenException } from "@nestjs/common";
 import { SafetyCaller, SafetyOrderingService } from "./safety-ordering.service";
 import { AuthSafetyPrismaService } from "../../prisma/prisma.module";
 
@@ -35,6 +35,66 @@ describe("SafetyOrderingService Chat verification", () => {
     audience: "auth-safety-ordering",
     scope: "safety:operations:chat:inspect",
   };
+
+  it("requires the authenticated versioned abort scope before loading Chat evidence", async () => {
+    const previous = process.env.AUTH_MATCH_ABORT_RECEIPT_V1_ENABLED;
+    process.env.AUTH_MATCH_ABORT_RECEIPT_V1_ENABLED = "true";
+    const verifyOperation = jest.fn();
+    const transaction = jest.fn();
+    const instance = new SafetyOrderingService(
+      { $transaction: transaction } as unknown as AuthSafetyPrismaService,
+      undefined,
+      { verifyOperation } as never,
+    );
+    try {
+      await expect(
+        instance.abortMatchWithReceiptV1(
+          { ...chat, scope: "safety:operations:inspect" },
+          operationId,
+          "a".repeat(64),
+        ),
+      ).rejects.toThrow(/abort scope/i);
+      expect(verifyOperation).not.toHaveBeenCalled();
+      expect(transaction).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined)
+        delete process.env.AUTH_MATCH_ABORT_RECEIPT_V1_ENABLED;
+      else process.env.AUTH_MATCH_ABORT_RECEIPT_V1_ENABLED = previous;
+    }
+  });
+
+  it("rejects a committed Chat journal before opening an Auth transaction", async () => {
+    const previous = process.env.AUTH_MATCH_ABORT_RECEIPT_V1_ENABLED;
+    process.env.AUTH_MATCH_ABORT_RECEIPT_V1_ENABLED = "true";
+    const transaction = jest.fn();
+    const instance = new SafetyOrderingService(
+      { $transaction: transaction } as unknown as AuthSafetyPrismaService,
+      undefined,
+      {
+        verifyAbortReceiptV1: jest
+          .fn()
+          .mockRejectedValue(
+            new ConflictException(
+              "Chat does not contain an immutable ABORTED receipt",
+            ),
+          ),
+      } as never,
+    );
+    try {
+      await expect(
+        instance.abortMatchWithReceiptV1(
+          { ...chat, scope: "safety:operations:abort" },
+          operationId,
+          "a".repeat(64),
+        ),
+      ).rejects.toThrow(/aborted/i);
+      expect(transaction).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined)
+        delete process.env.AUTH_MATCH_ABORT_RECEIPT_V1_ENABLED;
+      else process.env.AUTH_MATCH_ABORT_RECEIPT_V1_ENABLED = previous;
+    }
+  });
 
   it("enables DISCLOSURE only with its explicit flag, independent of NODE_ENV", () => {
     const previous = {

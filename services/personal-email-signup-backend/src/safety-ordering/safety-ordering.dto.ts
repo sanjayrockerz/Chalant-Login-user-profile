@@ -80,6 +80,16 @@ export class MatchReservationDto {
   participants!: MatchParticipantBindingDto[];
 }
 
+export class MatchAbortReceiptV1Dto {
+  @IsUUID()
+  operationId!: string;
+
+  @IsString()
+  @Length(64, 64)
+  @Matches(/^[a-f0-9]{64}$/i)
+  receiptHash!: string;
+}
+
 export class DisclosureReservationDto {
   @IsUUID()
   operationId!: string;

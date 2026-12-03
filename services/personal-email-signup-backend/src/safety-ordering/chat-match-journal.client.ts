@@ -37,6 +37,26 @@ export interface ChatDisclosureBinding {
   participantSubjects: string[];
 }
 
+interface ChatAbortParticipant {
+  authSubject: string;
+  searchId: string;
+  generation: string;
+  originatingSessionId: string;
+}
+
+function isChatAbortParticipant(value: unknown): value is ChatAbortParticipant {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const participant = value as Record<string, unknown>;
+  return (
+    typeof participant.authSubject === "string" &&
+    typeof participant.searchId === "string" &&
+    typeof participant.generation === "string" &&
+    typeof participant.originatingSessionId === "string"
+  );
+}
+
 @Injectable()
 export class ChatMatchJournalClient {
   private readonly logger = new Logger(ChatMatchJournalClient.name);
@@ -121,6 +141,113 @@ export class ChatMatchJournalClient {
       );
     }
     return result;
+  }
+
+  async verifyAbortReceiptV1(
+    operationId: string,
+    expectedReceiptHash: string,
+  ): Promise<{
+    evidence: Record<string, unknown>;
+    receipt: Record<string, unknown>;
+  }> {
+    const evidence = await this.verifyOperation(operationId);
+    const receipt = evidence.receipt;
+    if (
+      evidence.state !== "ABORTED" ||
+      !receipt ||
+      typeof receipt !== "object" ||
+      Array.isArray(receipt)
+    ) {
+      throw new ConflictException(
+        "Chat does not contain an immutable ABORTED receipt",
+      );
+    }
+    const value = receipt as Record<string, unknown>;
+    const { receiptHash, ...receiptBody } = value;
+    const computedHash = createHash("sha256")
+      .update(this.canonicalJson(receiptBody))
+      .digest("hex");
+    if (
+      evidence.operationId !== operationId ||
+      evidence.requestHash !== value.requestHash ||
+      evidence.proposalId !== value.proposalId ||
+      evidence.chatOperationId !== value.chatOperationId ||
+      !this.sameCanonicalJson(evidence.resourceKeys, value.resourceKeys) ||
+      !this.sameCanonicalJson(evidence.fenceEpochs, value.fenceEpochs) ||
+      !this.sameCanonicalJson(
+        evidence.sourceRevisions,
+        value.sourceRevisions,
+      ) ||
+      evidence.transactionId !== value.transactionId ||
+      value.operationId !== operationId ||
+      value.kind !== "CHAT_MATCH_ABORTED" ||
+      value.contractVersion !== 1 ||
+      value.state !== "ABORTED" ||
+      value.noProtectedEffect !== true ||
+      receiptHash !== expectedReceiptHash ||
+      computedHash !== expectedReceiptHash ||
+      value.requestHash !== value.payloadHash ||
+      typeof value.proposalId !== "string" ||
+      value.proposalId !== value.operationId ||
+      typeof value.chatOperationId !== "string" ||
+      typeof value.terminalSource !== "string" ||
+      typeof value.reasonCode !== "string" ||
+      typeof value.transactionId !== "string" ||
+      typeof value.committedAt !== "string" ||
+      !Array.isArray(value.participants) ||
+      value.participants.length !== 2 ||
+      !Array.isArray(value.resourceKeys) ||
+      value.resourceKeys.some((key) => typeof key !== "string") ||
+      typeof value.sourceRevisions !== "object" ||
+      value.sourceRevisions === null
+    ) {
+      throw new ConflictException(
+        "Chat returned a mismatched or forged terminal receipt",
+      );
+    }
+    const rawParticipants = value.participants;
+    if (!Array.isArray(rawParticipants)) {
+      throw new ConflictException(
+        "Chat terminal receipt has an incomplete proposal binding",
+      );
+    }
+    const participants = rawParticipants.filter(isChatAbortParticipant);
+    if (
+      participants.length !== 2 ||
+      participants.length !== rawParticipants.length
+    ) {
+      throw new ConflictException(
+        "Chat terminal receipt has an incomplete proposal binding",
+      );
+    }
+    const subjects = participants
+      .map((participant) => participant.authSubject.toLowerCase())
+      .sort();
+    const expectedResources = [
+      `account:${subjects[0]}`,
+      `account:${subjects[1]}`,
+      `pair:${subjects[0]}:${subjects[1]}`,
+    ].sort();
+    if (
+      subjects[0] === subjects[1] ||
+      this.canonicalJson([...(value.resourceKeys as string[])].sort()) !==
+        this.canonicalJson(expectedResources) ||
+      ![
+        "C17_REJECTION",
+        "SEARCH_CANCELLATION",
+        "SEARCH_EXPIRY",
+        "SEARCH_REPLACEMENT",
+      ].includes(String(value.terminalSource))
+    ) {
+      throw new ConflictException(
+        "Chat terminal receipt has invalid pair resources or source",
+      );
+    }
+    return { evidence, receipt: value };
+  }
+
+  private sameCanonicalJson(left: unknown, right: unknown): boolean {
+    return this.canonicalJson(left) === this.canonicalJson(right);
   }
 
   async inspectDisclosure(
