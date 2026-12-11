@@ -598,7 +598,10 @@ export class SafetyOrderingService implements OnModuleInit {
         throw new ConflictException("MATCH resource fencing epoch is stale");
       }
       if (locked.state === "CHECKED") {
-        return this.getOperation(input.operationId, caller);
+        return {
+          operation: await this.getOperation(input.operationId, caller, tx),
+          reused: true,
+        };
       }
       if (locked.state !== "HELD" && locked.state !== "RECOVERY_REQUIRED") {
         throw new ConflictException(
@@ -613,15 +616,20 @@ export class SafetyOrderingService implements OnModuleInit {
           recoveryMetadata: null,
         },
       });
-      return this.getOperation(input.operationId, caller);
+      // Read the checked authority through the transaction that wrote it.
+      // Only construct the permit after the awaited transaction commits.
+      return {
+        operation: await this.getOperation(input.operationId, caller, tx),
+        reused: false,
+      };
     }, TRANSACTION_OPTIONS);
     await b2c9TestFaultPoint(
       "auth.match.checked.before-response",
       input.operationId,
     );
     return this.matchSourceCheckResult(
-      checked,
-      checked.state === "CHECKED",
+      checked.operation,
+      checked.reused,
       commitmentTestEnabled || productionMatchEnabled,
     );
   }
@@ -1283,8 +1291,12 @@ export class SafetyOrderingService implements OnModuleInit {
     `);
   }
 
-  async getOperation(operationId: string, caller: SafetyCaller) {
-    const operation = await this.prisma.safetyOperation.findUnique({
+  async getOperation(
+    operationId: string,
+    caller: SafetyCaller,
+    client: Pick<Prisma.TransactionClient, "safetyOperation"> = this.prisma,
+  ) {
+    const operation = await client.safetyOperation.findUnique({
       where: { id: operationId },
     });
     if (!operation) throw new NotFoundException("Safety operation not found");
