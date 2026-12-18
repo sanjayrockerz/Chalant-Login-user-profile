@@ -591,7 +591,7 @@ describe("SafetyOrderingService Chat verification", () => {
     }
   });
 
-  it("does not release DISCLOSURE resources from a caller-supplied no-effect receipt", async () => {
+  function noDispatchFixture() {
     const resources = ["account:a", "account:b", "pair:a:b"];
     const roomId = "00000000-0000-4000-8000-000000000004";
     const operation = {
@@ -623,6 +623,55 @@ describe("SafetyOrderingService Chat verification", () => {
       fenceEpochs: operation.fenceEpochs,
       sourceRevisions: operation.sourceRevisions,
     };
+    return { resources, roomId, operation, receipt };
+  }
+
+  it("releases only exact checked DISCLOSURE owners with verified no-dispatch evidence", async () => {
+    const { resources, roomId, operation, receipt } = noDispatchFixture();
+    const release = jest.fn().mockResolvedValue({ count: resources.length });
+    const tx = {
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([operation]),
+      safetyResource: { updateMany: release },
+      safetyOperationWaiter: { deleteMany: jest.fn() },
+      safetyOperation: { update: jest.fn() },
+    };
+    const instance = new SafetyOrderingService(
+      {
+        safetyOperation: { findUnique: jest.fn().mockResolvedValue(operation) },
+        safetyOperationWaiter: { findFirst: jest.fn().mockResolvedValue(null) },
+        $transaction: (run: (client: typeof tx) => Promise<unknown>) => run(tx),
+      } as unknown as AuthSafetyPrismaService,
+      undefined,
+      {
+        verifyDisclosure: jest.fn().mockResolvedValue({
+          operationId,
+          roomId,
+          requesterSubject: a,
+          state: "ABORTED_NO_DISPATCH",
+          receipt,
+        }),
+      } as never,
+    );
+    await instance.abort(
+      { ...chat, scope: "safety:operations:abort" },
+      receipt,
+    );
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith({
+      where: { resourceKey: { in: resources }, ownerOperationId: operationId },
+      data: { ownerOperationId: null },
+    });
+    expect(tx.safetyOperation.update).toHaveBeenLastCalledWith({
+      where: { id: operationId },
+      data: { state: "FINALIZED" },
+    });
+  });
+
+  it("does not release DISCLOSURE resources from a caller-supplied no-effect receipt", async () => {
+    const { roomId, operation, receipt } = noDispatchFixture();
     const tx = jest.fn();
     const instance = new SafetyOrderingService(
       {

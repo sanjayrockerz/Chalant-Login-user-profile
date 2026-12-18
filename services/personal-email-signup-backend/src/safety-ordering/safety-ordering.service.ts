@@ -2272,7 +2272,13 @@ export class SafetyOrderingService implements OnModuleInit {
         where: { id: operation.id },
         data: { state: "FINALIZED" },
       });
-      if (locked.state === "HELD" || locked.state === "RECOVERY_REQUIRED") {
+      // CHECKED disclosure still owns the exact accounts and pair. The
+      // terminal Chat receipt above proves that no handoff was dispatched.
+      if (
+        locked.state === "HELD" ||
+        locked.state === "RECOVERY_REQUIRED" ||
+        (operation.operationType === "DISCLOSURE" && locked.state === "CHECKED")
+      ) {
         await this.releaseOwnedResources(
           tx,
           operation.id,
