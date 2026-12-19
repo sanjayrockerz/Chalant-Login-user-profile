@@ -1,116 +1,122 @@
 import { createHash } from "node:crypto";
 import { ServiceUnavailableException } from "@nestjs/common";
-import { AccountDeletionService } from "./account-deletion.service";
+import { Test } from "@nestjs/testing";
+import { PrismaService } from "../../prisma/prisma.module";
+import { ConfigService } from "../config/config.service";
+import { SafetyOrderingService } from "../safety-ordering/safety-ordering.service";
+import { AuthAccountDeletionFenceClient } from "./account-deletion-fence.client";
+import {
+  AccountDeletionFenceClient,
+  AccountDeletionService,
+  DeletionFenceReceipt,
+} from "./account-deletion.service";
 
 describe("AccountDeletionService", () => {
   const subject = "00000000-0000-4000-8000-000000000001";
   const operationId = "00000000-0000-4000-8000-000000000002";
-  let prisma: any;
-  let safety: any;
-  let fences: any;
-  let service: AccountDeletionService;
+  const receiptFor = (
+    requestedSubject: string,
+    requestedOperationId: string,
+    requestHash: string,
+    lifecycleRevision: string,
+  ): DeletionFenceReceipt => ({
+    operationId: requestedOperationId,
+    subject: requestedSubject,
+    requestHash,
+    lifecycleRevision,
+    state: "FENCED",
+    receiptHash: "e".repeat(64),
+  });
 
-  beforeEach(() => {
-    prisma = {
-      $transaction: jest.fn().mockImplementation((callback) =>
-        callback({
-          $queryRaw: jest.fn().mockResolvedValue([{ acquired: true }]),
-        }),
-      ),
-      accountDeletionTombstone: {
-        findUnique: jest.fn().mockResolvedValue(null),
-      },
-      safetyOperation: { findUnique: jest.fn().mockResolvedValue(null) },
-      $queryRaw: jest.fn().mockResolvedValue([]),
+  function createDependencies() {
+    const lockTx = {
       user: {
         findUnique: jest
           .fn()
           .mockResolvedValue({ id: subject, accountStatusVersion: 0 }),
       },
+
+      $queryRaw: jest.fn().mockResolvedValue([{ acquired: true }]),
     };
-    safety = {
+    const prisma = {
+      $transaction: jest.fn(
+        (callback: (tx: typeof lockTx) => Promise<unknown>) => callback(lockTx),
+      ),
+      accountDeletionTombstone: {
+        findUnique: jest.fn().mockResolvedValue(null),
+      },
+      safetyOperation: { findUnique: jest.fn().mockResolvedValue(null) },
+      $queryRaw: jest
+        .fn<Promise<unknown>, [TemplateStringsArray, ...unknown[]]>()
+        .mockResolvedValue([]),
+    };
+    const mutationTx = {
+      accountDeletionTombstone: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        create: jest.fn(),
+      },
+      safetyOperation: { update: jest.fn() },
+      refreshToken: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      outboxEvent: { create: jest.fn() },
+      user: {
+        findUnique: jest.fn().mockResolvedValue({ accountStatusVersion: 0 }),
+        delete: jest.fn(),
+      },
+    };
+    const safety = {
       beginAccountDeletion: jest.fn().mockResolvedValue({ state: "HELD" }),
-      runAccountMutation: jest.fn().mockImplementation(async ({ commit }) =>
-        commit({
-          accountDeletionTombstone: {
-            findUnique: jest.fn().mockResolvedValue(null),
-            create: jest.fn(),
-          },
-          safetyOperation: { update: jest.fn() },
-          identitySession: {
-            updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-          },
-          refreshToken: {
-            deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
-          },
-          outboxEvent: { create: jest.fn() },
-          user: {
-            findUnique: jest
-              .fn()
-              .mockResolvedValue({ accountStatusVersion: 0 }),
-            delete: jest.fn(),
-          },
-        }),
+      runAccountMutation: jest.fn(
+        ({ commit }: { commit: (tx: typeof mutationTx) => Promise<unknown> }) =>
+          commit(mutationTx),
       ),
     };
-    const receiptFor = (
-      requestedSubject: string,
-      requestedOperationId: string,
-      requestHash: string,
-      lifecycleRevision = "1",
-    ) => ({
-      operationId: requestedOperationId,
-      subject: requestedSubject,
-      requestHash,
-      lifecycleRevision,
-      state: "FENCED" as const,
-      receiptHash: "e".repeat(64),
-    });
-    fences = {
-      prepareProfile: jest
-        .fn()
-        .mockImplementation(async (...args: [string, string, string, string]) =>
-          receiptFor(...args),
-        ),
-      prepareChat: jest
-        .fn()
-        .mockImplementation(async (...args: [string, string, string, string]) =>
-          receiptFor(...args),
-        ),
-      prepareRealtime: jest
-        .fn()
-        .mockImplementation(async (...args: [string, string, string, string]) =>
-          receiptFor(...args),
-        ),
-    };
-    service = new AccountDeletionService(prisma, safety, fences, {
-      get: jest.fn().mockReturnValue(true),
-    } as any);
+    type FenceRequest = Parameters<
+      AccountDeletionFenceClient["prepareProfile"]
+    >;
+    const fences = {
+      prepareProfile: jest.fn((...args: FenceRequest) =>
+        Promise.resolve(receiptFor(...args)),
+      ),
+      prepareChat: jest.fn((...args: FenceRequest) =>
+        Promise.resolve(receiptFor(...args)),
+      ),
+      prepareRealtime: jest.fn((...args: FenceRequest) =>
+        Promise.resolve(receiptFor(...args)),
+      ),
+    } satisfies jest.Mocked<AccountDeletionFenceClient>;
+    const config = { get: jest.fn(() => true) };
+    return { prisma, safety, fences, config };
+  }
+
+  let deps: ReturnType<typeof createDependencies>;
+  let service: AccountDeletionService;
+
+  beforeEach(async () => {
+    deps = createDependencies();
+    const module = await Test.createTestingModule({
+      providers: [
+        AccountDeletionService,
+        { provide: PrismaService, useValue: deps.prisma },
+        { provide: SafetyOrderingService, useValue: deps.safety },
+        { provide: AuthAccountDeletionFenceClient, useValue: deps.fences },
+        { provide: ConfigService, useValue: deps.config },
+      ],
+    }).compile();
+    service = module.get(AccountDeletionService);
   });
 
   it("does not irreversibly accept deletion until every required subject fence is durable", async () => {
-    const receiptFor = (
-      requestedSubject: string,
-      requestedOperationId: string,
-      requestHash: string,
-      lifecycleRevision = "1",
-    ) => ({
-      operationId: requestedOperationId,
-      subject: requestedSubject,
-      requestHash,
-      lifecycleRevision,
-      state: "FENCED" as const,
-      receiptHash: "e".repeat(64),
-    });
     let releaseRealtime!: () => void;
-    fences.prepareRealtime.mockImplementation(
-      async (
+    deps.fences.prepareRealtime.mockImplementation(
+      (
         requestedSubject: string,
         requestedOperationId: string,
         requestHash: string,
         lifecycleRevision: string,
       ) =>
-        new Promise((resolve) => {
+        new Promise<DeletionFenceReceipt>((resolve) => {
           releaseRealtime = () =>
             resolve(
               receiptFor(
@@ -126,14 +132,14 @@ describe("AccountDeletionService", () => {
     const pending = service.requestDeletion(subject, operationId);
     await new Promise((resolve) => setImmediate(resolve));
 
-    expect(safety.runAccountMutation).not.toHaveBeenCalled();
-    expect(fences.prepareProfile).toHaveBeenCalledWith(
+    expect(deps.safety.runAccountMutation).not.toHaveBeenCalled();
+    expect(deps.fences.prepareProfile).toHaveBeenCalledWith(
       subject,
       operationId,
       expect.any(String),
       "1",
     );
-    expect(fences.prepareChat).toHaveBeenCalledWith(
+    expect(deps.fences.prepareChat).toHaveBeenCalledWith(
       subject,
       operationId,
       expect.any(String),
@@ -144,14 +150,14 @@ describe("AccountDeletionService", () => {
     await expect(pending).resolves.toMatchObject({
       state: "CLEANUP_IN_PROGRESS",
     });
-    expect(safety.runAccountMutation).toHaveBeenCalledTimes(1);
+    expect(deps.safety.runAccountMutation).toHaveBeenCalledTimes(1);
   });
 
   it("recovers only persisted PREPARING operations using the original subject and operation identity", async () => {
-    prisma.$queryRaw.mockResolvedValueOnce([{ operationId, subject }]);
+    deps.prisma.$queryRaw.mockResolvedValueOnce([{ operationId, subject }]);
     const result = await service.recoverPendingDeletions(25);
     expect(result).toBe(1);
-    expect(safety.beginAccountDeletion).toHaveBeenCalledWith({
+    expect(deps.safety.beginAccountDeletion).toHaveBeenCalledWith({
       operationId,
       subjectId: subject,
       commandHash: createHash("sha256")
@@ -160,11 +166,11 @@ describe("AccountDeletionService", () => {
         )
         .digest("hex"),
     });
-    expect(fences.prepareProfile).toHaveBeenCalledTimes(1);
-    expect(fences.prepareChat).toHaveBeenCalledTimes(1);
-    expect(fences.prepareRealtime).toHaveBeenCalledTimes(1);
-    expect(safety.runAccountMutation).toHaveBeenCalledTimes(1);
-    expect(prisma.$queryRaw.mock.calls[0][0].join(" ")).toContain(
+    expect(deps.fences.prepareProfile).toHaveBeenCalledTimes(1);
+    expect(deps.fences.prepareChat).toHaveBeenCalledTimes(1);
+    expect(deps.fences.prepareRealtime).toHaveBeenCalledTimes(1);
+    expect(deps.safety.runAccountMutation).toHaveBeenCalledTimes(1);
+    expect(deps.prisma.$queryRaw.mock.calls[0][0].join(" ")).toContain(
       "request_metadata->>'phase' = 'PREPARING'",
     );
   });
@@ -172,38 +178,29 @@ describe("AccountDeletionService", () => {
   it("continues a recovery batch after one operation fails closed", async () => {
     const secondSubject = "00000000-0000-4000-8000-000000000003";
     const secondOperation = "00000000-0000-4000-8000-000000000004";
-    prisma.$queryRaw.mockResolvedValueOnce([
+    deps.prisma.$queryRaw.mockResolvedValueOnce([
       { operationId, subject },
       { operationId: secondOperation, subject: secondSubject },
     ]);
-    fences.prepareRealtime
+    deps.fences.prepareRealtime
       .mockRejectedValueOnce(new Error("receipt unavailable"))
-      .mockImplementationOnce(
-        async (
-          requestedSubject,
-          requestedOperationId,
-          requestHash,
-          lifecycleRevision,
-        ) => ({
-          operationId: requestedOperationId,
-          subject: requestedSubject,
-          requestHash,
-          lifecycleRevision,
-          state: "FENCED" as const,
+      .mockImplementationOnce((...args) =>
+        Promise.resolve({
+          ...receiptFor(...args),
           receiptHash: "f".repeat(64),
         }),
       );
     await expect(service.recoverPendingDeletions()).resolves.toBe(2);
-    expect(fences.prepareRealtime).toHaveBeenCalledTimes(2);
-    expect(safety.runAccountMutation).toHaveBeenCalledTimes(1);
+    expect(deps.fences.prepareRealtime).toHaveBeenCalledTimes(2);
+    expect(deps.safety.runAccountMutation).toHaveBeenCalledTimes(1);
   });
 
   it("returns pending without duplicating downstream fence calls when another recovery owns the subject lock", async () => {
-    prisma.$transaction.mockImplementationOnce(
-      (callback: (tx: unknown) => unknown) =>
-        callback({
-          $queryRaw: jest.fn().mockResolvedValue([{ acquired: false }]),
-        }),
+    deps.prisma.$transaction.mockImplementationOnce((callback) =>
+      callback({
+        user: { findUnique: jest.fn() },
+        $queryRaw: jest.fn().mockResolvedValue([{ acquired: false }]),
+      }),
     );
 
     await expect(
@@ -212,34 +209,34 @@ describe("AccountDeletionService", () => {
       operationId,
       state: "PENDING",
     });
-    expect(fences.prepareProfile).not.toHaveBeenCalled();
-    expect(fences.prepareChat).not.toHaveBeenCalled();
-    expect(fences.prepareRealtime).not.toHaveBeenCalled();
-    expect(safety.runAccountMutation).not.toHaveBeenCalled();
+    expect(deps.fences.prepareProfile).not.toHaveBeenCalled();
+    expect(deps.fences.prepareChat).not.toHaveBeenCalled();
+    expect(deps.fences.prepareRealtime).not.toHaveBeenCalled();
+    expect(deps.safety.runAccountMutation).not.toHaveBeenCalled();
   });
 
   it("leaves the deletion operation pending when a required fence is unavailable", async () => {
-    fences.prepareChat.mockRejectedValue(new ServiceUnavailableException());
+    deps.fences.prepareChat.mockRejectedValue(
+      new ServiceUnavailableException(),
+    );
 
     await expect(
       service.requestDeletion(subject, operationId),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
-    expect(safety.runAccountMutation).not.toHaveBeenCalled();
+    expect(deps.safety.runAccountMutation).not.toHaveBeenCalled();
   });
 
   it("rejects deletion when the production activation gate is disabled", async () => {
-    service = new AccountDeletionService(prisma, safety, fences, {
-      get: jest.fn().mockReturnValue(false),
-    } as any);
+    deps.config.get.mockReturnValue(false);
 
     await expect(
       service.requestDeletion(subject, operationId),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
-    expect(safety.beginAccountDeletion).not.toHaveBeenCalled();
+    expect(deps.safety.beginAccountDeletion).not.toHaveBeenCalled();
   });
 
   it("does not treat a tombstone as success for a different idempotency key", async () => {
-    prisma.accountDeletionTombstone.findUnique.mockResolvedValue({
+    deps.prisma.accountDeletionTombstone.findUnique.mockResolvedValue({
       lifecycleRevision: 2n,
     });
 
@@ -267,10 +264,10 @@ describe("AccountDeletionService", () => {
         }),
       )
       .digest("hex");
-    prisma.accountDeletionTombstone.findUnique.mockResolvedValue({
+    deps.prisma.accountDeletionTombstone.findUnique.mockResolvedValue({
       lifecycleRevision: 17n,
     });
-    prisma.safetyOperation.findUnique.mockResolvedValue({
+    const operation = {
       requestHash,
       operationType: "ACCOUNT_MUTATION",
       callerServiceId: "auth-account-lifecycle",
@@ -282,7 +279,8 @@ describe("AccountDeletionService", () => {
         lifecycleRevision: "17",
       },
       state: "FINALIZED",
-    });
+    };
+    deps.prisma.safetyOperation.findUnique.mockResolvedValue(operation);
     await expect(
       service.getAcceptedRetry(subject, operationId),
     ).resolves.toEqual({
@@ -290,6 +288,17 @@ describe("AccountDeletionService", () => {
       state: "CLEANUP_IN_PROGRESS",
       lifecycleRevision: "17",
     });
+
+    deps.prisma.safetyOperation.findUnique.mockResolvedValue({
+      ...operation,
+      requestMetadata: {
+        ...operation.requestMetadata,
+        phase: ["CLEANUP_IN_PROGRESS"],
+      },
+    });
+    await expect(
+      service.getAcceptedRetry(subject, operationId),
+    ).resolves.toBeNull();
   });
 
   it("allows only an exact hash-bound retry while deletion is pending behind another account resource", async () => {
@@ -309,8 +318,8 @@ describe("AccountDeletionService", () => {
         }),
       )
       .digest("hex");
-    prisma.accountDeletionTombstone.findUnique.mockResolvedValue(null);
-    prisma.safetyOperation.findUnique.mockResolvedValue({
+    deps.prisma.accountDeletionTombstone.findUnique.mockResolvedValue(null);
+    deps.prisma.safetyOperation.findUnique.mockResolvedValue({
       requestHash,
       operationType: "ACCOUNT_MUTATION",
       callerServiceId: "auth-account-lifecycle",

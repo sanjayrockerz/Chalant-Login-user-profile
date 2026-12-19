@@ -143,7 +143,8 @@ export class AccountDeletionService {
         return { operationId: canonicalOperationId, state: "PENDING" as const };
       }
 
-      const currentUser = await this.prisma.user.findUnique({
+      // Do not wait for another pool connection while holding the subject lock.
+      const currentUser = await lockTx.user.findUnique({
         where: { id: canonicalSubject },
         select: { accountStatusVersion: true },
       });
@@ -420,20 +421,15 @@ export class AccountDeletionService {
       return { operationId: canonicalOperationId, state: "PENDING" };
     }
     if (
-      ![
-        "CLEANUP_IN_PROGRESS",
-        "CLEANUP_COMPLETED",
-        "CLEANUP_HELD_RETENTION_REVIEW",
-      ].includes(String(phase)) ||
+      (phase !== "CLEANUP_IN_PROGRESS" &&
+        phase !== "CLEANUP_COMPLETED" &&
+        phase !== "CLEANUP_HELD_RETENTION_REVIEW") ||
       operation.state !== "FINALIZED"
     )
       return null;
     return {
       operationId: canonicalOperationId,
-      state: phase as
-        | "CLEANUP_IN_PROGRESS"
-        | "CLEANUP_COMPLETED"
-        | "CLEANUP_HELD_RETENTION_REVIEW",
+      state: phase,
       lifecycleRevision: tombstone.lifecycleRevision.toString(),
     };
   }

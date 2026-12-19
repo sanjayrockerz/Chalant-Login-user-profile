@@ -15,8 +15,11 @@ import { ConfigService } from "../config/config.service";
 import { AUTH_LIFECYCLE_EVENT_TYPE } from "./auth-lifecycle-event";
 import { MetricsService } from "../metrics/metrics.service";
 
-const EVENT_TYPE = "chat.profile.provision.v1";
-const LIFECYCLE_EVENT_TYPE = "chat.account.lifecycle.v1";
+import {
+  claimOutboxEvent,
+  PROVISION as EVENT_TYPE,
+  CHAT_LIFECYCLE as LIFECYCLE_EVENT_TYPE,
+} from "./claim-outbox-event";
 const ACCOUNT_DELETION_CLEANUP_EVENT = "auth.account.deletion.cleanup.v1";
 const POLL_INTERVAL_MS = 5_000;
 const LEASE_MS = 60_000;
@@ -27,7 +30,8 @@ export class ChatProfileOutboxWorker implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ChatProfileOutboxWorker.name);
   private timer?: NodeJS.Timeout;
   private readonly runningEventTypes = new Set<string>();
-  private readonly activeDeliveries = new Set<Promise<void>>();
+  private stopping = false;
+  private readonly activePolls = new Set<Promise<void>>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -52,11 +56,23 @@ export class ChatProfileOutboxWorker implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
+    this.stopping = true;
     if (this.timer) clearInterval(this.timer);
-    await Promise.allSettled([...this.activeDeliveries]);
+    await Promise.allSettled([...this.activePolls]);
   }
 
   async deliverOne(): Promise<void> {
+    if (this.stopping) return;
+    const poll = this.poll();
+    this.activePolls.add(poll);
+    try {
+      await poll;
+    } finally {
+      this.activePolls.delete(poll);
+    }
+  }
+
+  private async poll(): Promise<void> {
     const routeDefinitions = [
       {
         eventType: EVENT_TYPE,
@@ -136,9 +152,7 @@ export class ChatProfileOutboxWorker implements OnModuleInit, OnModuleDestroy {
           eventType,
         ).finally(() => {
           this.runningEventTypes.delete(eventType);
-          this.activeDeliveries.delete(delivery);
         });
-        this.activeDeliveries.add(delivery);
         return delivery;
       });
     await Promise.allSettled(deliveries);
@@ -159,42 +173,21 @@ export class ChatProfileOutboxWorker implements OnModuleInit, OnModuleDestroy {
     eventType: string,
   ): Promise<void> {
     try {
-      const now = new Date();
-      const row = await this.prisma.outboxEvent.findFirst({
-        where: {
-          eventType,
-          deliveredAt: null,
-          terminalAt: null,
-          nextAttemptAt: { lte: now },
-          OR: [
-            { claimedAt: null },
-            { claimedAt: { lt: new Date(now.getTime() - LEASE_MS) } },
-          ],
-        },
-        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-      });
-      if (!row) return;
-
-      if (await this.hasOlderPendingCausalEvent(row)) return;
-
-      const route = routeByType.get(row.eventType);
+      const route = routeByType.get(eventType);
       if (!route) return;
-
       const claimToken = randomUUID();
-      const claimed = await this.prisma.outboxEvent.updateMany({
-        where: {
-          id: row.id,
-          deliveredAt: null,
-          terminalAt: null,
-          nextAttemptAt: { lte: now },
-          OR: [
-            { claimedAt: null },
-            { claimedAt: { lt: new Date(now.getTime() - LEASE_MS) } },
-          ],
-        },
-        data: { claimedAt: now, claimToken, attempts: { increment: 1 } },
-      });
-      if (claimed.count !== 1) return;
+      const finishClaim =
+        this.metrics?.authOutboxClaimDurationSeconds.startTimer({
+          event_type: eventType,
+        });
+      const row = await claimOutboxEvent(
+        this.prisma,
+        eventType,
+        new Date(),
+        LEASE_MS,
+        claimToken,
+      ).finally(finishClaim);
+      if (!row) return;
 
       const body =
         route.format === "auth-lifecycle" ||
@@ -400,7 +393,7 @@ export class ChatProfileOutboxWorker implements OnModuleInit, OnModuleDestroy {
           outcome: supersededReceipt ? "superseded_by_deletion" : "delivered",
         });
         this.logger.log(
-          `${row.eventType} delivery terminal=${supersededReceipt ? "superseded_by_deletion" : "delivered"} eventId=${row.id} attempt=${row.attempts + 1}`,
+          `${row.eventType} delivery terminal=${supersededReceipt ? "superseded_by_deletion" : "delivered"} eventId=${row.id} attempt=${row.attempts}`,
         );
       } catch (error) {
         if (requestStartedAt !== undefined && !requestLatencyRecorded) {
@@ -409,7 +402,7 @@ export class ChatProfileOutboxWorker implements OnModuleInit, OnModuleDestroy {
             (Date.now() - requestStartedAt) / 1_000,
           );
         }
-        const attempts = row.attempts + 1;
+        const attempts = row.attempts;
         const cappedDelay = Math.min(
           MAX_BACKOFF_MS,
           1_000 * 2 ** Math.min(attempts, 12),
@@ -453,41 +446,9 @@ export class ChatProfileOutboxWorker implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       this.logger.error(
         "Auth outbox delivery poll failed",
-        error instanceof Error ? error.stack : undefined,
+        error instanceof Error ? error.name : "UnknownError",
       );
     }
-  }
-
-  private async hasOlderPendingCausalEvent(row: {
-    id: string;
-    eventType: string;
-    aggregateId: string;
-    createdAt: Date;
-  }): Promise<boolean> {
-    const chatIdentityEvent =
-      row.eventType === EVENT_TYPE || row.eventType === LIFECYCLE_EVENT_TYPE;
-    const results = await this.prisma.$queryRawUnsafe<
-      Array<{ blocked: boolean }>
-    >(
-      `SELECT EXISTS (
-         SELECT 1
-           FROM chat_profile_provisioning_outbox prior
-          WHERE prior.aggregate_id = $1::uuid
-            AND prior.delivered_at IS NULL
-            AND prior.terminal_at IS NULL
-            AND (prior.event_type = $2 OR (
-              $3::boolean AND prior.event_type = ANY($4::text[])
-            ))
-            AND (prior.created_at, prior.id) < ($5::timestamptz, $6::uuid)
-       ) AS blocked`,
-      row.aggregateId,
-      row.eventType,
-      chatIdentityEvent,
-      [EVENT_TYPE, LIFECYCLE_EVENT_TYPE],
-      row.createdAt,
-      row.id,
-    );
-    return results[0]?.blocked === true;
   }
 
   private parseResponseEnvelope(
@@ -627,7 +588,7 @@ export class ChatProfileOutboxWorker implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       this.logger.warn(
         "Auth outbox backlog metric refresh failed",
-        error instanceof Error ? error.message : undefined,
+        error instanceof Error ? error.name : "UnknownError",
       );
     }
   }

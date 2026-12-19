@@ -1,3 +1,12 @@
+import { MetricsService } from "../metrics/metrics.service";
+import { claimOutboxEvent } from "./claim-outbox-event";
+jest.mock("./claim-outbox-event", () => ({
+  ...jest.requireActual<typeof import("./claim-outbox-event")>(
+    "./claim-outbox-event",
+  ),
+  claimOutboxEvent: jest.fn(),
+}));
+const claim = jest.mocked(claimOutboxEvent);
 import { createHmac } from "crypto";
 import { EventEmitter } from "node:events";
 import * as https from "node:https";
@@ -11,7 +20,7 @@ describe("ChatProfileOutboxWorker", () => {
     id: "00000000-0000-4000-8000-000000000002",
     eventType: "chat.profile.provision.v1",
     payload: { authUserId: "00000000-0000-4000-8000-000000000001" },
-    attempts: 0,
+    attempts: 1,
   };
   const config: { get: jest.Mock<string | undefined, [string]> } = {
     get: jest.fn((key: string): string | undefined => {
@@ -24,9 +33,6 @@ describe("ChatProfileOutboxWorker", () => {
   };
   let prisma: {
     outboxEvent: {
-      findFirst: jest.MockedFunction<
-        (args: Record<string, unknown>) => Promise<typeof event>
-      >;
       updateMany: jest.MockedFunction<
         (args: {
           data?: Record<string, unknown>;
@@ -34,9 +40,6 @@ describe("ChatProfileOutboxWorker", () => {
         }) => Promise<{ count: number }>
       >;
     };
-    $queryRawUnsafe: jest.MockedFunction<
-      (...args: unknown[]) => Promise<Array<{ blocked: boolean }>>
-    >;
   };
   let worker: ChatProfileOutboxWorker;
   let nextStatus: number | undefined;
@@ -51,6 +54,7 @@ describe("ChatProfileOutboxWorker", () => {
 
   beforeEach(() => {
     jest.restoreAllMocks();
+    claim.mockReset().mockResolvedValue(event);
     nextStatus = 202;
     nextBody = JSON.stringify({ accepted: true });
     pendingResponses = [];
@@ -94,9 +98,6 @@ describe("ChatProfileOutboxWorker", () => {
     });
     prisma = {
       outboxEvent: {
-        findFirst: jest
-          .fn<Promise<typeof event>, [Record<string, unknown>]>()
-          .mockResolvedValue(event),
         updateMany: jest
           .fn<
             Promise<{ count: number }>,
@@ -109,7 +110,6 @@ describe("ChatProfileOutboxWorker", () => {
           >()
           .mockResolvedValue({ count: 1 }),
       },
-      $queryRawUnsafe: jest.fn().mockResolvedValue([{ blocked: false }]),
     };
     worker = new ChatProfileOutboxWorker(
       prisma as unknown as PrismaService,
@@ -253,9 +253,7 @@ describe("ChatProfileOutboxWorker", () => {
 
   it("rejects a signed supersession receipt without a string subject", async () => {
     const eventWithoutSubject = { ...event, payload: {} };
-    prisma.outboxEvent.findFirst.mockResolvedValue(
-      eventWithoutSubject as never,
-    );
+    claim.mockResolvedValue(eventWithoutSubject);
     const operationId = "00000000-0000-4000-8000-000000000031";
     const requestHash = "e".repeat(64);
     const fenceReceiptHash = "f".repeat(64);
@@ -341,12 +339,9 @@ describe("ChatProfileOutboxWorker", () => {
             "a-dedicated-auth-lifecycle-secret-of-32-bytes",
         })[key],
     );
-    prisma.outboxEvent.findFirst.mockImplementation(
-      (args: Record<string, unknown>) => {
-        const eventType = (args.where as { eventType?: string })?.eventType;
-        return Promise.resolve((byType.get(eventType ?? "") ?? null) as never);
-      },
-    );
+    claim.mockImplementation((_db, eventType) => {
+      return Promise.resolve((byType.get(eventType ?? "") ?? null) as never);
+    });
     statusByPath["/profile"] = 401;
 
     await worker.deliverOne();
@@ -416,14 +411,12 @@ describe("ChatProfileOutboxWorker", () => {
         return "a-secret-that-is-long-enough-for-testing";
       return undefined;
     });
-    prisma.outboxEvent.findFirst.mockImplementation(
-      (args: Record<string, unknown>) =>
-        Promise.resolve(
-          (args.where as { eventType?: string })?.eventType ===
-            lifecycleEvent.eventType
-            ? lifecycleEvent
-            : (null as never),
-        ),
+    claim.mockImplementation((_db, eventType) =>
+      Promise.resolve(
+        eventType === lifecycleEvent.eventType
+          ? lifecycleEvent
+          : (null as never),
+      ),
     );
     await worker.deliverOne();
 
@@ -433,22 +426,16 @@ describe("ChatProfileOutboxWorker", () => {
     expect(requests[0]?.body).toContain(
       '"eventType":"chat.account.lifecycle.v1"',
     );
-    const requestedTypes = prisma.outboxEvent.findFirst.mock.calls.map(
-      ([args]) => (args.where as { eventType?: string })?.eventType,
-    );
+    const requestedTypes = claim.mock.calls.map(([, type]) => type);
     expect(requestedTypes).toContain("chat.account.lifecycle.v1");
   });
 
   it("does not let an unconfigured lifecycle endpoint block signup delivery", async () => {
-    prisma.outboxEvent.findFirst.mockResolvedValue(null as never);
+    claim.mockResolvedValue(undefined);
 
     await worker.deliverOne();
 
-    expect(prisma.outboxEvent.findFirst.mock.calls[0]?.[0].where).toMatchObject(
-      {
-        eventType: "chat.profile.provision.v1",
-      },
-    );
+    expect(claim.mock.calls[0]?.[1]).toBe("chat.profile.provision.v1");
   });
 
   it("delivers the versioned Auth envelope over a separately signed HTTPS route", async () => {
@@ -469,11 +456,11 @@ describe("ChatProfileOutboxWorker", () => {
         return "a-dedicated-auth-lifecycle-secret-of-32-bytes";
       return undefined;
     });
-    prisma.outboxEvent.findFirst.mockResolvedValue({
+    claim.mockResolvedValue({
       ...event,
       eventType: "auth.lifecycle.v1",
       payload,
-    } as unknown as typeof event);
+    });
     await worker.deliverOne();
 
     expect(requests).toHaveLength(1);
@@ -492,9 +479,7 @@ describe("ChatProfileOutboxWorker", () => {
         .update(`${timestamp}.${JSON.stringify(payload)}`)
         .digest("hex"),
     );
-    expect(prisma.outboxEvent.findFirst.mock.calls[0]?.[0].where).toMatchObject(
-      { eventType: "auth.lifecycle.v1" },
-    );
+    expect(claim.mock.calls[0]?.[1]).toBe("auth.lifecycle.v1");
     expect(
       prisma.outboxEvent.updateMany.mock.calls.at(-1)?.[0].data?.deliveredAt,
     ).toBeInstanceOf(Date);
@@ -526,11 +511,11 @@ describe("ChatProfileOutboxWorker", () => {
           return "a-dedicated-auth-lifecycle-secret-of-32-bytes";
         return undefined;
       });
-      prisma.outboxEvent.findFirst.mockResolvedValue({
+      claim.mockResolvedValue({
         ...event,
         eventType: "auth.lifecycle.v1",
         payload,
-      } as unknown as typeof event);
+      });
 
       await worker.deliverOne();
 
@@ -575,7 +560,7 @@ describe("ChatProfileOutboxWorker", () => {
       eventType: "auth.account.deletion.cleanup.v1",
       payload,
     };
-    prisma.outboxEvent.findFirst.mockResolvedValue(cleanupEvent as never);
+    claim.mockResolvedValue(cleanupEvent);
     const operationUpdate = jest.fn<
       Promise<unknown>,
       [Record<string, unknown>]
@@ -612,5 +597,44 @@ describe("ChatProfileOutboxWorker", () => {
       profileCleanupReceipt: receipt,
     });
     expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for backlog measurement at shutdown and records bounded claim labels", async () => {
+    let release!: () => void;
+    let started!: () => void;
+    const reading = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const groupBy = jest.fn(
+      () =>
+        new Promise<never[]>((resolve) => {
+          release = () => resolve([]);
+          started();
+        }),
+    );
+    Object.assign(prisma.outboxEvent, { groupBy });
+    const metrics = new MetricsService();
+    const observed = new ChatProfileOutboxWorker(
+      prisma as unknown as PrismaService,
+      prisma as never,
+      config as never,
+      metrics,
+    );
+    claim.mockResolvedValue(undefined);
+    const poll = observed.deliverOne();
+    await reading;
+    let closed = false;
+    const shutdown = observed.onModuleDestroy().then(() => {
+      closed = true;
+    });
+    await Promise.resolve();
+    expect(closed).toBe(false);
+    release();
+    await Promise.all([shutdown, poll]);
+    await observed.deliverOne();
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(await metrics.getMetrics()).toContain(
+      'auth_outbox_claim_duration_seconds_count{event_type="chat.profile.provision.v1"} 1',
+    );
   });
 });

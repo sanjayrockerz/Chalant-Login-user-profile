@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Injectable } from "@nestjs/common";
 import { register, Counter, Gauge, Histogram, Registry } from "prom-client";
 
@@ -58,6 +59,7 @@ export class MetricsService {
 
   // Deliverability metrics
   public readonly emailDeliveryStatus: Counter<string>;
+  public readonly authOutboxClaimDurationSeconds: Histogram<string>;
   public readonly authOutboxDeliveriesTotal: Counter<string>;
   public readonly authOutboxDeliveryDurationSeconds: Histogram<string>;
   public readonly authOutboxPendingEvents: Gauge<string>;
@@ -294,6 +296,13 @@ export class MetricsService {
       registers: [this.registry],
     });
 
+    this.authOutboxClaimDurationSeconds = new Histogram({
+      name: "auth_outbox_claim_duration_seconds",
+      help: "Elapsed time per outbox claim including pool wait and empty polls",
+      labelNames: ["event_type"],
+      buckets: [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 3],
+      registers: [this.registry],
+    });
     this.authOutboxDeliveriesTotal = new Counter({
       name: "auth_outbox_delivery_attempts_total",
       help: "Auth outbox delivery attempts by event type and outcome",
@@ -453,11 +462,7 @@ export class MetricsService {
   // Username management metric methods
   incrementUsernameChecks(outcome: string, clientIp?: string): void {
     const ipHash = clientIp
-      ? require("crypto")
-          .createHash("sha256")
-          .update(clientIp)
-          .digest("hex")
-          .substring(0, 8)
+      ? createHash("sha256").update(clientIp).digest("hex").substring(0, 8)
       : "unknown";
     this.usernameChecksTotal.inc({
       check_type: "availability",
@@ -468,11 +473,7 @@ export class MetricsService {
 
   incrementUsernameUpdates(outcome: string, userId?: string): void {
     const userIdHash = userId
-      ? require("crypto")
-          .createHash("sha256")
-          .update(userId)
-          .digest("hex")
-          .substring(0, 8)
+      ? createHash("sha256").update(userId).digest("hex").substring(0, 8)
       : "unknown";
     this.usernameUpdatesTotal.inc({
       outcome,

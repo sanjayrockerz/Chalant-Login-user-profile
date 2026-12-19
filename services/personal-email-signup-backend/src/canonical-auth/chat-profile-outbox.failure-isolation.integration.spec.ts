@@ -1,3 +1,10 @@
+import { Test } from "@nestjs/testing";
+import { NotFoundException } from "@nestjs/common";
+import { AccountDeletionService } from "./account-deletion.service";
+import { AuthAccountDeletionFenceClient } from "./account-deletion-fence.client";
+import { SafetyOrderingService } from "../safety-ordering/safety-ordering.service";
+import { ConfigService } from "../config/config.service";
+import { measureOutboxProgress } from "../../test/outbox-progress";
 import { createHmac, randomUUID } from "crypto";
 import { IncomingMessage, ServerResponse } from "http";
 import { createServer } from "https";
@@ -559,6 +566,93 @@ const requiredString = (
       writeFileSync(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`, {
         mode: 0o600,
       });
+    });
+
+    it("keeps unrelated Chat subjects moving behind a retrying predecessor", async () => {
+      const path = process.env.AUTH_LIFECYCLE_OUTBOX_EVIDENCE_FILE;
+      if (!path) throw new Error("Missing run evidence path");
+      const progress = await measureOutboxProgress(
+        runtime,
+        worker,
+        () =>
+          received.filter((event) => event.path === "/chat-lifecycle").length,
+      );
+      const evidence = asRecord(
+        JSON.parse(readFileSync(path, "utf8")) as unknown,
+      );
+      writeFileSync(
+        path,
+        JSON.stringify({ ...evidence, progress }, null, 2) + "\n",
+        { mode: 0o600 },
+      );
+      expect(progress.timed.applied).toBe(60);
+      expect(progress.timed.downstreamCalls).toBe(60);
+      expect(progress.totalApplied).toBe(72);
+      expect(progress.blocked.untouched).toBe(2);
+      expect(progress.blocked.independentApplied).toBe(8);
+      expect(progress.blocked.calls).toBe(8);
+    });
+
+    it("reads the subject on the already leased connection before preparing any fence", async () => {
+      const original = process.env.DATABASE_URL_AUTH;
+      if (!original) throw new Error("Missing restricted fixture role");
+      const url = new URL(original);
+      url.searchParams.set("connection_limit", "1");
+      url.searchParams.set("pool_timeout", "1");
+      process.env.DATABASE_URL_AUTH = url.toString();
+      let single: PrismaService;
+      try {
+        single = new PrismaService();
+      } finally {
+        process.env.DATABASE_URL_AUTH = original;
+      }
+      try {
+        await single.onModuleInit();
+        // Component test with real PostgreSQL and a missing synthetic subject.
+        // No fence or terminal write is reachable.
+        const beginAccountDeletion = jest
+          .fn()
+          .mockResolvedValue({ state: "HELD" });
+        const module = await Test.createTestingModule({
+          providers: [
+            AccountDeletionService,
+            { provide: PrismaService, useValue: single },
+            {
+              provide: SafetyOrderingService,
+              useValue: { beginAccountDeletion },
+            },
+            { provide: AuthAccountDeletionFenceClient, useValue: {} },
+            { provide: ConfigService, useValue: { get: () => true } },
+          ],
+        }).compile();
+        const start = performance.now();
+        const result: unknown = await module
+          .get(AccountDeletionService)
+          .requestDeletion(randomUUID(), randomUUID())
+          .catch((error: unknown) => error);
+        const path = process.env.AUTH_LIFECYCLE_OUTBOX_EVIDENCE_FILE;
+        if (!path) throw new Error("Missing run evidence path");
+        const evidence = asRecord(
+          JSON.parse(readFileSync(path, "utf8")) as unknown,
+        );
+        evidence.singleConnection = {
+          elapsedMs: performance.now() - start,
+          outcome: result instanceof Error ? result.name : "unexpected success",
+          databaseCode:
+            result instanceof Error &&
+            "code" in result &&
+            typeof result.code === "string"
+              ? result.code
+              : null,
+        };
+        writeFileSync(path, JSON.stringify(evidence, null, 2) + "\n", {
+          mode: 0o600,
+        });
+        expect(result).toBeInstanceOf(NotFoundException);
+        expect(beginAccountDeletion).toHaveBeenCalledTimes(1);
+      } finally {
+        await single.$disconnect();
+      }
     });
   },
 );
