@@ -269,11 +269,9 @@ describe("CanonicalRecoveryService", () => {
         }),
       },
       $transaction: jest
-        .fn()
+        .fn<Promise<unknown>, [(tx: typeof transaction) => Promise<unknown>]>()
         .mockRejectedValueOnce(new Error("temporary database failure"))
-        .mockImplementationOnce((callback: (tx: unknown) => unknown) =>
-          callback(transaction),
-        ),
+        .mockImplementationOnce((callback) => callback(transaction)),
     };
     const service = new CanonicalRecoveryService(
       prisma as never,
@@ -282,8 +280,11 @@ describe("CanonicalRecoveryService", () => {
       deps.config as never,
       deps.policy as never,
       {
-        runAccountMutation: ({ commit }: { commit: (tx: any) => unknown }) =>
-          prisma.$transaction((transaction: unknown) => commit(transaction)),
+        runAccountMutation: ({
+          commit,
+        }: {
+          commit: (tx: typeof transaction) => Promise<unknown>;
+        }) => prisma.$transaction(commit),
       } as never,
     );
 

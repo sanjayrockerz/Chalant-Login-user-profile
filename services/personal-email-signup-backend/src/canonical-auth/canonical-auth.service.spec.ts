@@ -2,8 +2,58 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
+import { JwtService } from "@nestjs/jwt";
+import { Test } from "@nestjs/testing";
 import { UserAccountStatus } from "@prisma/client";
+import {
+  AuthSafetyPrismaService,
+  PrismaService,
+} from "../../prisma/prisma.module";
+import { ConfigService } from "../config/config.service";
+import { EmailService } from "../email/email.service";
+import { RedisService } from "../redis/redis.service";
+import { SafetyOrderingService } from "../safety-ordering/safety-ordering.service";
+import { PasswordPolicyService } from "../security/password-policy/password-policy.service";
 import { CanonicalAuthService } from "./canonical-auth.service";
+
+async function createAuthService({
+  prisma,
+  jwt = {},
+  config = {},
+  passwordPolicy = {},
+  email = {},
+  redis = {},
+  safetyOrdering,
+  safetyPrisma,
+}: {
+  prisma: object;
+  jwt?: object;
+  config?: object;
+  passwordPolicy?: object;
+  email?: object;
+  redis?: object;
+  safetyOrdering?: object;
+  safetyPrisma?: object;
+}) {
+  const module = await Test.createTestingModule({
+    providers: [
+      CanonicalAuthService,
+      { provide: PrismaService, useValue: prisma },
+      { provide: JwtService, useValue: jwt },
+      { provide: ConfigService, useValue: config },
+      { provide: PasswordPolicyService, useValue: passwordPolicy },
+      { provide: EmailService, useValue: email },
+      { provide: RedisService, useValue: redis },
+      ...(safetyOrdering
+        ? [{ provide: SafetyOrderingService, useValue: safetyOrdering }]
+        : []),
+      ...(safetyPrisma
+        ? [{ provide: AuthSafetyPrismaService, useValue: safetyPrisma }]
+        : []),
+    ],
+  }).compile();
+  return module.get(CanonicalAuthService);
+}
 
 describe("CanonicalAuthService email verification", () => {
   const user = {
@@ -14,7 +64,7 @@ describe("CanonicalAuthService email verification", () => {
     accountStatus: UserAccountStatus.ACTIVE,
   };
 
-  function createService() {
+  async function createService() {
     const createProvisioningEvent = jest.fn().mockResolvedValue({
       id: "00000000-0000-4000-8000-000000000002",
     });
@@ -29,12 +79,6 @@ describe("CanonicalAuthService email verification", () => {
       }),
     };
     const prisma = {
-      $transaction: jest.fn((callback: (tx: any) => unknown) =>
-        callback({
-          user: { create: jest.fn().mockResolvedValue(user) },
-          outboxEvent: { create: createProvisioningEvent },
-        }),
-      ),
       user: {
         update: jest.fn().mockResolvedValue({
           ...user,
@@ -42,12 +86,14 @@ describe("CanonicalAuthService email verification", () => {
         }),
       },
     };
+    const registrationTx = {
+      user: { create: jest.fn().mockResolvedValue(user) },
+      outboxEvent: { create: createProvisioningEvent },
+    };
     const safetyPrisma = {
-      $transaction: jest.fn((callback: (tx: any) => unknown) =>
-        callback({
-          user: { create: jest.fn().mockResolvedValue(user) },
-          outboxEvent: { create: createProvisioningEvent },
-        }),
+      $transaction: jest.fn(
+        (callback: (tx: typeof registrationTx) => Promise<unknown>) =>
+          callback(registrationTx),
       ),
     };
     const redis = {
@@ -65,27 +111,33 @@ describe("CanonicalAuthService email verification", () => {
     };
     const email = { sendVerificationEmail: jest.fn() };
 
+    const verifyTx = {
+      user: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ id: user.id, isVerified: false }),
+        update: prisma.user.update,
+        findUniqueOrThrow: jest
+          .fn()
+          .mockResolvedValue({ ...user, isVerified: true }),
+      },
+    };
+    const service = await createAuthService({
+      prisma,
+      config,
+      passwordPolicy,
+      email,
+      redis,
+      safetyOrdering: {
+        runAccountMutation: jest.fn(
+          ({ commit }: { commit: (tx: typeof verifyTx) => Promise<unknown> }) =>
+            commit(verifyTx),
+        ),
+      },
+      safetyPrisma,
+    });
     return {
-      service: new CanonicalAuthService(
-        prisma as any,
-        {} as any,
-        config as any,
-        passwordPolicy as any,
-        email as any,
-        redis as any,
-        {
-          runAccountMutation: jest.fn(({ commit }: { commit: (tx: any) => unknown }) =>
-            commit({
-              user: {
-                findUnique: jest.fn().mockResolvedValue({ id: user.id, isVerified: false }),
-                update: prisma.user.update,
-                findUniqueOrThrow: jest.fn().mockResolvedValue({ ...user, isVerified: true }),
-              },
-            }),
-          ),
-        } as any,
-        safetyPrisma as any,
-      ),
+      service,
       config,
       prisma,
       safetyPrisma,
@@ -96,7 +148,7 @@ describe("CanonicalAuthService email verification", () => {
   }
 
   it("stores a one-time verification token without issuing a session", async () => {
-    const { service, redis, email } = createService();
+    const { service, redis, email } = await createService();
 
     const result = await service.register({
       email: user.email,
@@ -114,7 +166,8 @@ describe("CanonicalAuthService email verification", () => {
   });
 
   it("stores Chat profile provisioning intent in the user creation transaction", async () => {
-    const { service, safetyPrisma, createProvisioningEvent } = createService();
+    const { service, safetyPrisma, createProvisioningEvent } =
+      await createService();
 
     await service.register({
       email: user.email,
@@ -133,7 +186,7 @@ describe("CanonicalAuthService email verification", () => {
   });
 
   it("atomically consumes the token and marks the canonical user verified", async () => {
-    const { service, prisma, redis } = createService();
+    const { service, prisma, redis } = await createService();
 
     const result = await service.verifyEmail("opaque-verification-token");
 
@@ -158,39 +211,36 @@ describe("CanonicalAuthService provider credential revocation", () => {
     const userId = "00000000-0000-4000-8000-000000000031";
     const identityId = "00000000-0000-4000-8000-000000000032";
     const deleteMany = jest.fn().mockResolvedValue({ count: 1 });
-    const runAccountMutation = jest.fn(
-      async ({ commit }: { commit: (tx: any) => Promise<unknown> }) =>
-        commit({
-          user: {
-            findUnique: jest.fn().mockResolvedValue({
-              passwordCredential: { userId },
-              identityLinks: [{ id: identityId, provider: "GOOGLE" }],
-            }),
-          },
-          userIdentity: { deleteMany },
+    const transaction = {
+      user: {
+        findUnique: jest.fn().mockResolvedValue({
+          passwordCredential: { userId },
+          identityLinks: [{ id: identityId, provider: "GOOGLE" }],
         }),
+      },
+      userIdentity: { deleteMany },
+    };
+    const runAccountMutation = jest.fn(
+      ({ commit }: { commit: (tx: typeof transaction) => Promise<unknown> }) =>
+        commit(transaction),
     );
     const prisma = {
       userIdentity: {
         findFirst: jest.fn().mockResolvedValue({ id: identityId }),
       },
     };
-    const service = new CanonicalAuthService(
-      prisma as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      { runAccountMutation } as any,
-    );
+    const service = await createAuthService({
+      prisma,
+      safetyOrdering: { runAccountMutation },
+    });
 
     await service.unlinkProvider(userId, "GOOGLE");
 
+    const commandHash: unknown = expect.stringMatching(/^[a-f0-9]{64}$/);
     expect(runAccountMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         subjectId: userId,
-        commandHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+        commandHash,
       }),
     );
     expect(deleteMany).toHaveBeenCalledWith({
@@ -204,7 +254,7 @@ describe("CanonicalAuthService canonical access token validation", () => {
   const sessionId = "00000000-0000-4000-8000-000000000012";
   const expiry = Math.floor(Date.now() / 1000) + 300;
 
-  function createValidationService(
+  async function createValidationService(
     overrides: {
       verify?: jest.Mock;
       findSession?: jest.Mock;
@@ -247,19 +297,12 @@ describe("CanonicalAuthService canonical access token validation", () => {
           }),
       },
     };
-    const service = new CanonicalAuthService(
-      prisma as any,
-      jwt as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      {} as any,
-    );
+    const service = await createAuthService({ prisma, jwt });
     return { service, jwt, prisma };
   }
 
   it("pins verification to the canonical HS256 issuer and audience and returns expiry", async () => {
-    const { service, jwt } = createValidationService();
+    const { service, jwt } = await createValidationService();
 
     const context = await service.authenticateAccessTokenContext("signed.jwt");
 
@@ -276,7 +319,7 @@ describe("CanonicalAuthService canonical access token validation", () => {
   });
 
   it("rejects tokens without a numeric expiry", async () => {
-    const { service } = createValidationService({
+    const { service } = await createValidationService({
       verify: jest.fn().mockReturnValue({
         sub: subject,
         sid: sessionId,
@@ -290,7 +333,7 @@ describe("CanonicalAuthService canonical access token validation", () => {
   });
 
   it("rejects revoked sessions", async () => {
-    const { service } = createValidationService({
+    const { service } = await createValidationService({
       findSession: jest.fn().mockResolvedValue({
         userId: subject,
         expiresAt: new Date((expiry + 300) * 1000),
@@ -304,7 +347,7 @@ describe("CanonicalAuthService canonical access token validation", () => {
   });
 
   it("fails closed as temporarily unavailable when session authority cannot be reached", async () => {
-    const { service } = createValidationService({
+    const { service } = await createValidationService({
       findSession: jest.fn().mockRejectedValue(new Error("database offline")),
     });
 
@@ -319,14 +362,16 @@ describe("CanonicalAuthService Chat-scoped access tokens", () => {
   const sessionId = "00000000-0000-4000-8000-000000000032";
   const expiry = Math.floor(Date.now() / 1000) + 240;
 
-  function createChatTokenService(verify = jest.fn().mockReturnValue({
-    sub: subject,
-    sid: sessionId,
-    jti: "d3b9c5d0-e835-4721-a34a-1b4e4e744836",
-    typ: "chat-access",
-    iat: Math.floor(Date.now() / 1000) - 10,
-    exp: expiry,
-  })) {
+  async function createChatTokenService(
+    verify = jest.fn().mockReturnValue({
+      sub: subject,
+      sid: sessionId,
+      jti: "d3b9c5d0-e835-4721-a34a-1b4e4e744836",
+      typ: "chat-access",
+      iat: Math.floor(Date.now() / 1000) - 10,
+      exp: expiry,
+    }),
+  ) {
     const jwt = { verify, sign: jest.fn().mockReturnValue("chat-scoped.jwt") };
     const prisma = {
       $queryRaw: jest.fn().mockResolvedValue([{ restricted: false }]),
@@ -351,52 +396,78 @@ describe("CanonicalAuthService Chat-scoped access tokens", () => {
       },
     };
     const config = { get: jest.fn(() => "test-signing-secret") };
-    const service = new CanonicalAuthService(
-      prisma as any,
-      jwt as any,
-      config as any,
-      {} as any,
-      {} as any,
-      {} as any,
-    );
+    const service = await createAuthService({ prisma, jwt, config });
     return { service, jwt, prisma };
   }
 
   it("issues a short-lived token with a distinct Chat audience and unique jti", async () => {
-    const { service, jwt, prisma } = createChatTokenService();
+    const { service, jwt, prisma } = await createChatTokenService();
     const issued = await service.issueChatAccessToken(subject, sessionId);
 
     expect(prisma.identitySession.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: sessionId } }),
     );
+    const jti: unknown = expect.any(String);
     expect(jwt.sign).toHaveBeenCalledWith(
-      expect.objectContaining({ sub: subject, sid: sessionId, typ: "chat-access", jti: expect.any(String) }),
-      expect.objectContaining({ issuer: "r3-canonical-identity", audience: "chat-backend", algorithm: "HS256" }),
+      expect.objectContaining({
+        sub: subject,
+        sid: sessionId,
+        typ: "chat-access",
+        jti,
+      }),
+      expect.objectContaining({
+        issuer: "r3-canonical-identity",
+        audience: "chat-backend",
+        algorithm: "HS256",
+      }),
     );
-    expect(issued).toEqual({ access_token: "chat-scoped.jwt", expires_in: 300 });
+    expect(issued).toEqual({
+      access_token: "chat-scoped.jwt",
+      expires_in: 300,
+    });
   });
 
   it("validates only Chat audience tokens against the canonical live session", async () => {
-    const { service, jwt } = createChatTokenService();
-    await expect(service.authenticateChatAccessTokenContext("chat.jwt")).resolves.toMatchObject({
-      principal: { subject }, sessionId, tokenId: "d3b9c5d0-e835-4721-a34a-1b4e4e744836", accessTokenIssuedAt: expect.any(Number), accessTokenExpiresAt: expiry,
+    const { service, jwt } = await createChatTokenService();
+    const accessTokenIssuedAt: unknown = expect.any(Number);
+    await expect(
+      service.authenticateChatAccessTokenContext("chat.jwt"),
+    ).resolves.toMatchObject({
+      principal: { subject },
+      sessionId,
+      tokenId: "d3b9c5d0-e835-4721-a34a-1b4e4e744836",
+      accessTokenIssuedAt,
+      accessTokenExpiresAt: expiry,
     });
     expect(jwt.verify).toHaveBeenCalledWith("chat.jwt", {
-      issuer: "r3-canonical-identity", audience: "chat-backend", algorithms: ["HS256"],
+      issuer: "r3-canonical-identity",
+      audience: "chat-backend",
+      algorithms: ["HS256"],
     });
   });
 
   it("rejects a revoked session and malformed Chat token identity", async () => {
-    const revoked = createChatTokenService();
+    const revoked = await createChatTokenService();
     revoked.prisma.identitySession.findUnique.mockResolvedValue({
-      userId: subject, expiresAt: new Date((expiry + 100) * 1000), revokedAt: new Date(),
+      userId: subject,
+      expiresAt: new Date((expiry + 100) * 1000),
+      revokedAt: new Date(),
     });
-    await expect(revoked.service.authenticateChatAccessTokenContext("revoked.jwt")).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(
+      revoked.service.authenticateChatAccessTokenContext("revoked.jwt"),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
 
-    const malformed = createChatTokenService(jest.fn().mockReturnValue({
-      sub: subject, sid: sessionId, typ: "canonical-access", exp: expiry,
-    }));
-    await expect(malformed.service.authenticateChatAccessTokenContext("wrong-type.jwt")).rejects.toBeInstanceOf(UnauthorizedException);
+    const malformed = await createChatTokenService(
+      jest.fn().mockReturnValue({
+        sub: subject,
+        sid: sessionId,
+        typ: "canonical-access",
+        exp: expiry,
+      }),
+    );
+    await expect(
+      malformed.service.authenticateChatAccessTokenContext("wrong-type.jwt"),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
   });
 });
 
@@ -404,7 +475,7 @@ describe("CanonicalAuthService recent authentication evidence", () => {
   const subject = "00000000-0000-4000-8000-000000000061";
   const sessionId = "00000000-0000-4000-8000-000000000062";
 
-  function createRecentAuthService(
+  async function createRecentAuthService(
     reauthenticatedAt: Date | null,
     createdAt: Date,
   ) {
@@ -420,39 +491,26 @@ describe("CanonicalAuthService recent authentication evidence", () => {
         }),
       },
     };
-    const service = new CanonicalAuthService(
-      prisma as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      {} as any,
-    );
+    const service = await createAuthService({ prisma });
     return { service, prisma };
   }
 
-  it(
-    "requires recent verified-authentication evidence, not a recently refreshed session",
-    async () => {
-      const { service } = createRecentAuthService(null, new Date());
-      await expect(
-        service.requireRecentSession(subject, sessionId),
-      ).rejects.toThrow("Recent authentication is required");
-    },
-  );
+  it("requires recent verified-authentication evidence, not a recently refreshed session", async () => {
+    const { service } = await createRecentAuthService(null, new Date());
+    await expect(
+      service.requireRecentSession(subject, sessionId),
+    ).rejects.toThrow("Recent authentication is required");
+  });
 
-  it(
-    "accepts a recent primary-authentication timestamp even when the session itself is older",
-    async () => {
-      const { service } = createRecentAuthService(
-        new Date(Date.now() - 60_000),
-        new Date(Date.now() - 24 * 60 * 60 * 1000),
-      );
-      await expect(
-        service.requireRecentSession(subject, sessionId),
-      ).resolves.toBeUndefined();
-    },
-  );
+  it("accepts a recent primary-authentication timestamp even when the session itself is older", async () => {
+    const { service } = await createRecentAuthService(
+      new Date(Date.now() - 60_000),
+      new Date(Date.now() - 24 * 60 * 60 * 1000),
+    );
+    await expect(
+      service.requireRecentSession(subject, sessionId),
+    ).resolves.toBeUndefined();
+  });
 });
 
 describe("CanonicalAuthService refresh rotation", () => {
@@ -464,7 +522,9 @@ describe("CanonicalAuthService refresh rotation", () => {
       isVerified: true,
       accountStatus: UserAccountStatus.ACTIVE,
     };
-    const sessionUpdate = jest.fn().mockRejectedValue(new Error("database unavailable"));
+    const sessionUpdate = jest
+      .fn()
+      .mockRejectedValue(new Error("database unavailable"));
     const rootSessionCreate = jest.fn().mockResolvedValue({ id: "unexpected" });
     const transaction = {
       $queryRaw: jest.fn().mockResolvedValue([{ id: user.id }]),
@@ -489,19 +549,20 @@ describe("CanonicalAuthService refresh rotation", () => {
     };
     const jwt = { sign: jest.fn().mockReturnValue("access-token") };
     const config = { get: jest.fn().mockReturnValue("test-signing-secret") };
-    const service = new CanonicalAuthService(
-      prisma as any,
-      jwt as any,
-      config as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      {
-        runAccountMutation: jest.fn(({ commit }: { commit: (tx: any) => unknown }) =>
-          commit(transaction),
+    const service = await createAuthService({
+      prisma,
+      jwt,
+      config,
+      safetyOrdering: {
+        runAccountMutation: jest.fn(
+          ({
+            commit,
+          }: {
+            commit: (tx: typeof transaction) => Promise<unknown>;
+          }) => commit(transaction),
         ),
-      } as any,
-    );
+      },
+    });
 
     await expect(service.refresh("old-refresh-token")).rejects.toThrow(
       "database unavailable",

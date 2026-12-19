@@ -13,7 +13,10 @@ import { Prisma, UserAccountStatus } from "@prisma/client";
 import { createHash, randomBytes, randomUUID } from "crypto";
 import { verify as verifyArgon2 } from "@node-rs/argon2";
 import { compare as compareBcrypt } from "bcryptjs";
-import { AuthSafetyPrismaService, PrismaService } from "../../prisma/prisma.module";
+import {
+  AuthSafetyPrismaService,
+  PrismaService,
+} from "../../prisma/prisma.module";
 import { ConfigService } from "../config/config.service";
 import { EmailService } from "../email/email.service";
 import { RedisService } from "../redis/redis.service";
@@ -218,7 +221,10 @@ export class CanonicalAuthService {
 
     try {
       const writer = this.safetyPrisma;
-      if (!writer) throw new ServiceUnavailableException("Auth safety database writer is unavailable");
+      if (!writer)
+        throw new ServiceUnavailableException(
+          "Auth safety database writer is unavailable",
+        );
       const user = await writer.$transaction(async (transaction) => {
         const created = await transaction.user.create({
           data: {
@@ -826,19 +832,19 @@ export class CanonicalAuthService {
       "password-credential-addition",
       createHash("sha256").update(policy.hash).digest("hex"),
       async (transaction) => {
-      const current = await transaction.user.findUnique({
-        where: { id },
-        select: { passwordCredential: { select: { userId: true } } },
-      });
-      if (current?.passwordCredential)
-        throw new ConflictException("Password is already configured");
-      await transaction.user.update({
-        where: { id },
-        data: { password: policy.hash },
-      });
-      await transaction.passwordCredential.create({
-        data: { userId: id, passwordHash: policy.hash },
-      });
+        const current = await transaction.user.findUnique({
+          where: { id },
+          select: { passwordCredential: { select: { userId: true } } },
+        });
+        if (current?.passwordCredential)
+          throw new ConflictException("Password is already configured");
+        await transaction.user.update({
+          where: { id },
+          data: { password: policy.hash },
+        });
+        await transaction.passwordCredential.create({
+          data: { userId: id, passwordHash: policy.hash },
+        });
       },
     );
   }
@@ -857,7 +863,10 @@ export class CanonicalAuthService {
   async issueSession(principal: CanonicalPrincipal): Promise<SessionTokens> {
     const prepared = this.prepareSession(principal.subject);
     const writer = this.safetyPrisma;
-    if (!writer) throw new ServiceUnavailableException("Auth safety database writer is unavailable");
+    if (!writer)
+      throw new ServiceUnavailableException(
+        "Auth safety database writer is unavailable",
+      );
     await writer.$transaction(async (transaction) => {
       await transaction.$queryRaw(
         Prisma.sql`SELECT "id" FROM "User" WHERE "id" = ${principal.subject}::uuid FOR UPDATE`,

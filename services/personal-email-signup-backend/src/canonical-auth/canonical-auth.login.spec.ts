@@ -1,5 +1,15 @@
 import { UnauthorizedException } from "@nestjs/common";
+import { JwtService } from "@nestjs/jwt";
+import { Test } from "@nestjs/testing";
 import { UserAccountStatus } from "@prisma/client";
+import {
+  AuthSafetyPrismaService,
+  PrismaService,
+} from "../../prisma/prisma.module";
+import { ConfigService } from "../config/config.service";
+import { EmailService } from "../email/email.service";
+import { RedisService } from "../redis/redis.service";
+import { PasswordPolicyService } from "../security/password-policy/password-policy.service";
 import { CanonicalAuthService } from "./canonical-auth.service";
 
 describe("CanonicalAuthService password login", () => {
@@ -21,7 +31,7 @@ describe("CanonicalAuthService password login", () => {
     accountStatus: UserAccountStatus.ACTIVE,
   };
 
-  function createService(
+  async function createService(
     overrides: {
       user?: Partial<typeof user> | null;
       jwtSecret?: string;
@@ -32,13 +42,24 @@ describe("CanonicalAuthService password login", () => {
     const identitySession = {
       create: jest.fn(
         (args: {
-          data: { userId: string; sessionHash: string; expiresAt: Date };
+          data: {
+            id: string;
+            userId: string;
+            sessionHash: string;
+            expiresAt: Date;
+          };
           select: { id: true };
-        }) => ({ id: args.data.userId }),
+        }) => Promise.resolve({ id: args.data.id }),
       ),
     };
     const transaction = {
-      $queryRaw: jest.fn(),
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValueOnce([{ id: user.id }])
+        .mockResolvedValue([{ restricted: false }]),
+      accountDeletionTombstone: {
+        findUnique: jest.fn().mockResolvedValue(null),
+      },
       user: {
         findUnique: jest.fn().mockResolvedValue({
           accountStatus: UserAccountStatus.ACTIVE,
@@ -47,11 +68,17 @@ describe("CanonicalAuthService password login", () => {
       },
       identitySession,
     };
-    const prisma = {
+    const safetyPrisma = {
       $transaction: jest.fn(
-        async (callback: (tx: typeof transaction) => Promise<unknown>) =>
+        (callback: (tx: typeof transaction) => Promise<unknown>) =>
           callback(transaction),
       ),
+    };
+    const prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([{ restricted: false }]),
+      accountDeletionTombstone: {
+        findUnique: jest.fn().mockResolvedValue(null),
+      },
       user: {
         findUnique: jest.fn().mockResolvedValue(
           overrides.user === null
@@ -66,7 +93,6 @@ describe("CanonicalAuthService password login", () => {
               },
         ),
       },
-      identitySession,
     };
     const jwt = { sign: jest.fn().mockReturnValue("signed-access-token") };
     const config = {
@@ -76,19 +102,30 @@ describe("CanonicalAuthService password login", () => {
           : undefined,
       ),
     };
-    const service = new CanonicalAuthService(
-      prisma as never,
-      jwt as never,
-      config as never,
-      {} as never,
-      {} as never,
-      {} as never,
-    );
-    return { service, prisma, jwt };
+    const module = await Test.createTestingModule({
+      providers: [
+        CanonicalAuthService,
+        { provide: PrismaService, useValue: prisma },
+        { provide: AuthSafetyPrismaService, useValue: safetyPrisma },
+        { provide: JwtService, useValue: jwt },
+        { provide: ConfigService, useValue: config },
+        { provide: PasswordPolicyService, useValue: {} },
+        { provide: EmailService, useValue: {} },
+        { provide: RedisService, useValue: {} },
+      ],
+    }).compile();
+    return {
+      service: module.get(CanonicalAuthService),
+      prisma,
+      safetyPrisma,
+      transaction,
+      jwt,
+    };
   }
 
   it("normalizes email and creates a canonical session for a verified active user", async () => {
-    const { service, prisma, jwt } = createService();
+    const { service, prisma, safetyPrisma, transaction, jwt } =
+      await createService();
 
     const result = await service.login({
       email: "  CANONICAL@example.test ",
@@ -98,7 +135,8 @@ describe("CanonicalAuthService password login", () => {
     expect(prisma.user.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({ where: { email: "canonical@example.test" } }),
     );
-    const session = prisma.identitySession.create.mock.calls[0]?.[0];
+    expect(safetyPrisma.$transaction).toHaveBeenCalledTimes(1);
+    const session = transaction.identitySession.create.mock.calls[0]?.[0];
     expect(session?.data.userId).toBe(user.id);
     expect(session?.data.sessionHash).toMatch(/^[a-f0-9]{64}$/);
     expect(jwt.sign).toHaveBeenCalledWith(
@@ -117,7 +155,7 @@ describe("CanonicalAuthService password login", () => {
   });
 
   it("uses the same credential error for an unknown email and a wrong password", async () => {
-    const missing = createService({ user: null });
+    const missing = await createService({ user: null });
     await expect(
       missing.service.login({
         email: "canonical@example.test",
@@ -125,14 +163,29 @@ describe("CanonicalAuthService password login", () => {
       }),
     ).rejects.toBeInstanceOf(UnauthorizedException);
 
-    const existing = createService();
+    const existing = await createService();
     await expect(
       existing.service.login({
         email: "canonical@example.test",
         password: "wrong",
       }),
     ).rejects.toThrow("Invalid credentials");
-    expect(existing.prisma.identitySession.create).not.toHaveBeenCalled();
+    expect(existing.transaction.identitySession.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses to persist a session if the safety writer sees a deletion tombstone", async () => {
+    const { service, transaction } = await createService();
+    transaction.accountDeletionTombstone.findUnique.mockResolvedValue({
+      authSubject: user.id,
+    });
+
+    await expect(
+      service.login({
+        email: "canonical@example.test",
+        password: "Correct horse battery staple!",
+      }),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(transaction.identitySession.create).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -141,7 +194,7 @@ describe("CanonicalAuthService password login", () => {
   ])(
     "rejects a correct password when the account is %s",
     async (_label, override) => {
-      const { service, prisma } = createService({ user: override });
+      const { service, transaction } = await createService({ user: override });
 
       await expect(
         service.login({
@@ -149,7 +202,7 @@ describe("CanonicalAuthService password login", () => {
           password: "Correct horse battery staple!",
         }),
       ).rejects.toThrow("Invalid credentials");
-      expect(prisma.identitySession.create).not.toHaveBeenCalled();
+      expect(transaction.identitySession.create).not.toHaveBeenCalled();
     },
   );
 });

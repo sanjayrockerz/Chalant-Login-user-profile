@@ -1,6 +1,8 @@
 import { ForbiddenException, UnauthorizedException } from "@nestjs/common";
+import { Test } from "@nestjs/testing";
 import { createHash, createHmac } from "crypto";
 import { ConfigService } from "../config/config.service";
+import { RedisService } from "../redis/redis.service";
 import { CanonicalAuthService } from "./canonical-auth.service";
 import { InternalServiceCredentialVerifier } from "./internal-service-credential-verifier";
 import { InternalTokenValidationController } from "./internal-token-validation.controller";
@@ -48,13 +50,39 @@ function invoke(
   );
 }
 
+type AuthMock = jest.Mocked<
+  Pick<
+    CanonicalAuthService,
+    "authenticateAccessTokenContext" | "authenticateChatAccessTokenContext"
+  >
+>;
+
+async function createController(
+  auth: AuthMock,
+  config: { get: (key: string) => unknown },
+) {
+  const module = await Test.createTestingModule({
+    controllers: [InternalTokenValidationController],
+    providers: [
+      InternalServiceCredentialVerifier,
+      { provide: CanonicalAuthService, useValue: auth },
+      { provide: ConfigService, useValue: config },
+      {
+        provide: RedisService,
+        useValue: {
+          getClient: () => ({ set: jest.fn().mockResolvedValue("OK") }),
+        },
+      },
+    ],
+  }).compile();
+  return module.get(InternalTokenValidationController);
+}
+
 describe("InternalTokenValidationController", () => {
   let controller: InternalTokenValidationController;
-  let auth: jest.Mocked<
-    Pick<CanonicalAuthService, "authenticateAccessTokenContext" | "authenticateChatAccessTokenContext">
-  >;
+  let auth: AuthMock;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     auth = {
       authenticateAccessTokenContext: jest.fn().mockResolvedValue({
         principal: {
@@ -68,15 +96,19 @@ describe("InternalTokenValidationController", () => {
         accessTokenExpiresAt: 1_900_000_000,
       }),
       authenticateChatAccessTokenContext: jest.fn().mockResolvedValue({
-        principal: { subject: "9b2c5d6e-1a5f-4cc4-9be3-5d8c5268b114", accountStatus: "ACTIVE", email: "private@example.test", username: "private-name", emailVerified: true },
+        principal: {
+          subject: "9b2c5d6e-1a5f-4cc4-9be3-5d8c5268b114",
+          accountStatus: "ACTIVE",
+          email: "private@example.test",
+          username: "private-name",
+          emailVerified: true,
+        },
         sessionId: "871bb1fc-3fc5-4aec-8a61-9d57c93c591c",
         tokenId: "d94b40c7-33e6-41e7-89ad-22b3a1c81629",
         accessTokenIssuedAt: 1_800_000_000,
         accessTokenExpiresAt: 1_900_000_000,
       }),
-    } as jest.Mocked<
-      Pick<CanonicalAuthService, "authenticateAccessTokenContext" | "authenticateChatAccessTokenContext">
-    >;
+    };
     const config = {
       get: jest.fn((key: string) =>
         key === "AUTH_INTROSPECTION_CLIENTS"
@@ -90,12 +122,8 @@ describe("InternalTokenValidationController", () => {
             }
           : undefined,
       ),
-    } as unknown as ConfigService;
-    const redis = { getClient: () => ({ set: jest.fn().mockResolvedValue("OK") }) };
-    controller = new InternalTokenValidationController(
-      auth as unknown as CanonicalAuthService,
-      new InternalServiceCredentialVerifier(config, redis as any),
-    );
+    };
+    controller = await createController(auth, config);
   });
 
   it("returns only the verified canonical principal and scoped caller context", async () => {
@@ -171,7 +199,11 @@ describe("InternalTokenValidationController", () => {
   });
 
   it("routes Chat audience v2 validation to Auth-owned Chat token verification", async () => {
-    const chatBody = { token: "auth-issued-chat-jwt", audience: "chat-backend", scope: "auth:token:validate" };
+    const chatBody = {
+      token: "auth-issued-chat-jwt",
+      audience: "chat-backend",
+      scope: "auth:token:validate",
+    };
     const chatKeyId = "chat-key-v1";
     const chatSecret = "chat-service-secret-for-v2-tests-32-bytes";
     const chatServiceId = "chat-backend-service";
@@ -179,23 +211,59 @@ describe("InternalTokenValidationController", () => {
     const nonce = "A".repeat(43);
     const canonicalBody = JSON.stringify(chatBody);
     const bodyDigest = createHash("sha256").update(canonicalBody).digest("hex");
-    const canonical = JSON.stringify([2, now, chatServiceId, "POST", "/internal/v2/auth/token/validate", "", nonce, bodyDigest, chatBody.audience, chatBody.scope]);
+    const canonical = JSON.stringify([
+      2,
+      now,
+      chatServiceId,
+      "POST",
+      "/internal/v2/auth/token/validate",
+      "",
+      nonce,
+      bodyDigest,
+      chatBody.audience,
+      chatBody.scope,
+    ]);
     const headers = {
-      serviceId: chatServiceId, keyId: chatKeyId, timestamp: String(now), nonce,
-      signature: createHmac("sha256", chatSecret).update(canonical).digest("hex"),
+      serviceId: chatServiceId,
+      keyId: chatKeyId,
+      timestamp: String(now),
+      nonce,
+      signature: createHmac("sha256", chatSecret)
+        .update(canonical)
+        .digest("hex"),
     };
     const config = {
-      get: jest.fn((key: string) => key === "AUTH_INTROSPECTION_CLIENTS" ? {
-        [chatServiceId]: { protocolVersions: ["v2"], keys: { [chatKeyId]: chatSecret }, audiences: ["chat-backend"], scopes: ["auth:token:validate"] },
-      } : undefined),
-    } as unknown as ConfigService;
-    const chatController = new InternalTokenValidationController(
-      auth as unknown as CanonicalAuthService,
-      new InternalServiceCredentialVerifier(config, { getClient: () => ({ set: jest.fn().mockResolvedValue("OK") }) } as any),
+      get: jest.fn((key: string) =>
+        key === "AUTH_INTROSPECTION_CLIENTS"
+          ? {
+              [chatServiceId]: {
+                protocolVersions: ["v2"],
+                keys: { [chatKeyId]: chatSecret },
+                audiences: ["chat-backend"],
+                scopes: ["auth:token:validate"],
+              },
+            }
+          : undefined,
+      ),
+    };
+    const chatController = await createController(auth, config);
+    const result = await chatController.validateV2(
+      chatBody,
+      headers.serviceId,
+      headers.keyId,
+      headers.timestamp,
+      headers.nonce,
+      headers.signature,
     );
-    const result = await chatController.validateV2(chatBody, headers.serviceId, headers.keyId, headers.timestamp, headers.nonce, headers.signature);
-    expect(auth.authenticateChatAccessTokenContext).toHaveBeenCalledWith(chatBody.token);
+    expect(auth.authenticateChatAccessTokenContext).toHaveBeenCalledWith(
+      chatBody.token,
+    );
     expect(auth.authenticateAccessTokenContext).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ contractVersion: 2, tokenId: "d94b40c7-33e6-41e7-89ad-22b3a1c81629", accessTokenIssuedAt: expect.any(Number), service: { id: chatServiceId, audience: "chat-backend" } });
+    expect(result).toMatchObject({
+      contractVersion: 2,
+      tokenId: "d94b40c7-33e6-41e7-89ad-22b3a1c81629",
+      accessTokenIssuedAt: 1_800_000_000,
+      service: { id: chatServiceId, audience: "chat-backend" },
+    });
   });
 });

@@ -4,7 +4,10 @@ import {
   Prisma,
   UserAccountStatus,
 } from "@prisma/client";
-import { AuthSafetyPrismaService, PrismaService } from "../../prisma/prisma.module";
+import {
+  AuthSafetyPrismaService,
+  PrismaService,
+} from "../../prisma/prisma.module";
 import { IdentityConflictError } from "./identity.errors";
 import { CanonicalUserId, ProviderIdentityKey } from "./identity.types";
 

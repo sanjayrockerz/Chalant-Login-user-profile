@@ -19,7 +19,9 @@ export async function b2c9TestFaultPoint(
   try {
     endpoint = new URL(configured ?? "");
   } catch {
-    throw new ServiceUnavailableException("C9 test fault controller is unavailable");
+    throw new ServiceUnavailableException(
+      "C9 test fault controller is unavailable",
+    );
   }
   if (
     endpoint.protocol !== "http:" ||
@@ -29,7 +31,9 @@ export async function b2c9TestFaultPoint(
     endpoint.hash ||
     !runId
   ) {
-    throw new ServiceUnavailableException("C9 test fault controller must be run-local");
+    throw new ServiceUnavailableException(
+      "C9 test fault controller must be run-local",
+    );
   }
 
   try {
@@ -44,6 +48,8 @@ export async function b2c9TestFaultPoint(
       throw new Error("C9 test fault controller rejected the barrier");
     }
   } catch {
-    throw new ServiceUnavailableException("C9 test fault barrier failed closed");
+    throw new ServiceUnavailableException(
+      "C9 test fault barrier failed closed",
+    );
   }
 }

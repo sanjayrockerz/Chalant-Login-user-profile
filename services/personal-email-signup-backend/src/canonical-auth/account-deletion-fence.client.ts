@@ -17,7 +17,9 @@ interface FenceTarget {
   path: string;
 }
 
-export class AuthAccountDeletionFenceClient implements AccountDeletionFenceClient {
+export class AuthAccountDeletionFenceClient
+  implements AccountDeletionFenceClient
+{
   private readonly logger = new Logger(AuthAccountDeletionFenceClient.name);
 
   constructor(

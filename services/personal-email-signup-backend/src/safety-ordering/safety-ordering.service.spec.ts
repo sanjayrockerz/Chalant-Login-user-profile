@@ -1,4 +1,7 @@
 import { ConflictException, ForbiddenException } from "@nestjs/common";
+import { SafetyOperation } from "@prisma/client";
+import { ConfigService } from "../config/config.service";
+import { ChatMatchJournalClient } from "./chat-match-journal.client";
 import { SafetyCaller, SafetyOrderingService } from "./safety-ordering.service";
 import { AuthSafetyPrismaService } from "../../prisma/prisma.module";
 
@@ -7,8 +10,11 @@ describe("SafetyOrderingService Chat verification", () => {
   const a = "00000000-0000-4000-8000-000000000002";
   const b = "00000000-0000-4000-8000-000000000003";
   const pairKey = `pair:${a}:${b}`;
-  const operation = {
+  const operation: SafetyOperation = {
     id: operationId,
+    requestHash: "a".repeat(64),
+    requestMetadata: null,
+    recoveryMetadata: null,
     operationType: "BLOCK",
     callerServiceId: "profile-connections-service",
     state: "HELD",
@@ -24,9 +30,10 @@ describe("SafetyOrderingService Chat verification", () => {
     chatReceipt: null,
   };
 
-  function serviceFor(row: typeof operation | null) {
+  function serviceFor(row: SafetyOperation | null) {
     return new SafetyOrderingService({
       safetyOperation: { findUnique: jest.fn().mockResolvedValue(row) },
+      safetyOperationWaiter: { findFirst: jest.fn().mockResolvedValue(null) },
     } as unknown as AuthSafetyPrismaService);
   }
 
@@ -101,15 +108,15 @@ describe("SafetyOrderingService Chat verification", () => {
       nodeEnv: process.env.NODE_ENV,
       enabled: process.env.AUTH_DISCLOSURE_ENABLED,
     };
-    const instance = serviceFor(operation) as any;
+    const instance = serviceFor(operation);
     try {
       process.env.NODE_ENV = "production";
       delete process.env.AUTH_DISCLOSURE_ENABLED;
-      expect(instance.disclosureEnabled()).toBe(false);
+      expect(instance["disclosureEnabled"]()).toBe(false);
       process.env.AUTH_DISCLOSURE_ENABLED = "true";
-      expect(instance.disclosureEnabled()).toBe(true);
+      expect(instance["disclosureEnabled"]()).toBe(true);
       process.env.AUTH_DISCLOSURE_ENABLED = "enabled";
-      expect(() => instance.disclosureEnabled()).toThrow(
+      expect(() => instance["disclosureEnabled"]()).toThrow(
         "AUTH_DISCLOSURE_ENABLED must be true or false",
       );
     } finally {
@@ -122,14 +129,21 @@ describe("SafetyOrderingService Chat verification", () => {
   });
 
   it("replays a finalized void account mutation from its explicit null receipt", async () => {
-    const instance = serviceFor(null) as any;
-    jest.spyOn(instance, "createOrGet").mockResolvedValue({
-      operationId,
-      type: "ACCOUNT_MUTATION",
+    const caller: SafetyCaller = {
+      id: "auth-account-lifecycle",
+      audience: "auth-safety-ordering",
+      scope: "safety:operations:request",
+    };
+    const instance = serviceFor({
+      ...operation,
+      callerServiceId: caller.id,
+      operationType: "ACCOUNT_MUTATION",
       state: "FINALIZED",
       sourceReceipt: { result: null },
     });
-    jest.spyOn(instance, "advanceWaiters").mockResolvedValue(undefined);
+    jest
+      .spyOn(instance, "createOrGet")
+      .mockResolvedValue(await instance.getOperation(operationId, caller));
 
     await expect(
       instance.runAccountMutation({
@@ -191,7 +205,7 @@ describe("SafetyOrderingService Chat verification", () => {
     expect(result).toMatchObject({ operationId, subjects: [a, b] });
   });
 
-  it("derives a MATCH permit only from a checked, source-verified test operation", () => {
+  it("derives a MATCH permit only from a checked, source-verified test operation", async () => {
     const previous = {
       nodeEnv: process.env.NODE_ENV,
       enabled: process.env.AUTH_MATCH_COMMITMENT_ENABLED,
@@ -240,8 +254,13 @@ describe("SafetyOrderingService Chat verification", () => {
           profile: { pairRevision: 9 },
           accounts: { [a]: { revision: 3 }, [b]: { revision: 4 } },
         },
-      };
-      const permit = (serviceFor(null) as any).matchPermitForOperation(match);
+      } satisfies SafetyOperation;
+      const inspect = (row: SafetyOperation) =>
+        serviceFor(row).getMatchOperationForChat(operationId, {
+          ...chat,
+          scope: "safety:operations:chat:match:inspect",
+        });
+      const { matchPermit: permit } = await inspect(match);
       expect(permit).toMatchObject({
         operationId,
         proposalId: match.requestMetadata.proposalId,
@@ -250,15 +269,10 @@ describe("SafetyOrderingService Chat verification", () => {
       });
       expect(permit.permitId).toMatch(/^[a-f0-9]{64}$/);
       expect(
-        (serviceFor(null) as any).matchPermitForOperation({
-          ...match,
-          state: "HELD",
-        }),
+        (await inspect({ ...match, state: "HELD" })).matchPermit,
       ).toBeNull();
       process.env.NODE_ENV = "development";
-      expect(
-        (serviceFor(null) as any).matchPermitForOperation(match),
-      ).toBeNull();
+      expect((await inspect(match)).matchPermit).toBeNull();
       process.env.NODE_ENV = "production";
       process.env.AUTH_MATCH_SOURCE_CHECK_ENABLED = "true";
       process.env.AUTH_MATCH_SOURCE_CHECK_TEST_MODE = "false";
@@ -271,9 +285,7 @@ describe("SafetyOrderingService Chat verification", () => {
           eligibility: { sourceCheckOnly: false, permitPolicy: "MATCH_V1" },
         },
       };
-      const productionPermit = (
-        serviceFor(null) as any
-      ).matchPermitForOperation(productionMatch);
+      const { matchPermit: productionPermit } = await inspect(productionMatch);
       expect(productionPermit).toMatchObject({
         policy: "MATCH_V1",
         operationId,
@@ -301,7 +313,7 @@ describe("SafetyOrderingService Chat verification", () => {
   });
 
   it("accepts each fresh disclosure only from current PostgreSQL consent evidence, including a prior reveal", () => {
-    const instance = serviceFor(null) as any;
+    const instance = serviceFor(null);
     const binding = {
       operationId,
       roomId: "00000000-0000-4000-8000-000000000004",
@@ -328,9 +340,9 @@ describe("SafetyOrderingService Chat verification", () => {
       eligibleAt: "2026-11-23T10:31:00.000Z",
       databaseNow: "2026-11-23T10:32:00.000Z",
     };
-    expect(instance.validChatDisclosureState(state, binding)).toBe(true);
+    expect(instance["validChatDisclosureState"](state, binding)).toBe(true);
     expect(
-      instance.validChatDisclosureState(
+      instance["validChatDisclosureState"](
         {
           ...state,
           revealOutcome: "DISPATCHED",
@@ -341,21 +353,67 @@ describe("SafetyOrderingService Chat verification", () => {
       ),
     ).toBe(true);
     expect(
-      instance.validChatDisclosureState({ ...state, source: "REDIS" }, binding),
+      instance["validChatDisclosureState"](
+        { ...state, source: "REDIS" },
+        binding,
+      ),
     ).toBe(false);
     expect(
-      instance.validChatDisclosureState(
+      instance["validChatDisclosureState"](
         { ...state, safetyRestricted: true },
         binding,
       ),
     ).toBe(false);
     expect(
-      instance.validChatDisclosureState(
+      instance["validChatDisclosureState"](
         { ...state, databaseNow: "2026-11-23T10:30:59.999Z" },
         binding,
       ),
     ).toBe(false);
   });
+
+  function disclosureServiceFor(
+    row: SafetyOperation & { fenceEpochs: Record<string, string> },
+    evidence: Record<string, unknown>,
+  ) {
+    let stored: SafetyOperation = row;
+    const tx = {
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValueOnce(
+          row.resourceKeys.map((resourceKey) => ({
+            resource_key: resourceKey,
+            owner_operation_id: row.id,
+            fence_epoch: BigInt(row.fenceEpochs[resourceKey]),
+          })),
+        )
+        .mockResolvedValueOnce([row]),
+      safetyOperation: {
+        update: jest.fn(({ data }: { data: Partial<SafetyOperation> }) => {
+          stored = { ...stored, ...data };
+          return Promise.resolve(stored);
+        }),
+      },
+      safetyResource: {
+        updateMany: jest
+          .fn()
+          .mockResolvedValue({ count: row.resourceKeys.length }),
+      },
+    };
+    const prisma = {
+      safetyOperation: { findUnique: jest.fn(() => Promise.resolve(stored)) },
+      safetyOperationWaiter: { findFirst: jest.fn().mockResolvedValue(null) },
+      $transaction: (run: (client: typeof tx) => Promise<unknown>) => run(tx),
+    };
+    const chatJournal = new ChatMatchJournalClient(new ConfigService());
+    jest.spyOn(chatJournal, "verifyDisclosure").mockResolvedValue(evidence);
+    const service = new SafetyOrderingService(
+      prisma as unknown as AuthSafetyPrismaService,
+      undefined,
+      chatJournal,
+    );
+    return { service, release: tx.safetyResource.updateMany };
+  }
 
   it("does not release DISCLOSURE resources from the room-commit receipt alone", async () => {
     const prior = process.env.AUTH_DISCLOSURE_ENABLED;
@@ -367,8 +425,8 @@ describe("SafetyOrderingService Chat verification", () => {
       account: { revision: 7 },
       profile: { revision: 8 },
     };
-    const operation = {
-      id: operationId,
+    const disclosure = {
+      ...operation,
       operationType: "DISCLOSURE",
       callerServiceId: "chat-backend-service",
       state: "CHECKED",
@@ -381,7 +439,7 @@ describe("SafetyOrderingService Chat verification", () => {
       resourceKeys: resources,
       fenceEpochs,
       sourceRevisions,
-    };
+    } satisfies SafetyOperation;
     const chatReceipt = {
       kind: "CHAT_DISCLOSURE_COMMITTED",
       operationId,
@@ -391,42 +449,18 @@ describe("SafetyOrderingService Chat verification", () => {
       sourceRevisions,
       transactionId: "123",
     };
-    const instance = new SafetyOrderingService(
-      {
-        $transaction: jest.fn(async (callback: (tx: unknown) => unknown) =>
-          callback({}),
-        ),
-      } as unknown as AuthSafetyPrismaService,
-      undefined,
-      {
-        verifyDisclosure: jest.fn().mockResolvedValue({
-          operationId,
-          state: "COMMITTED",
-          roomId: operation.requestMetadata.roomId,
-          requesterSubject: a,
-          receipt: chatReceipt,
-        }),
-      } as never,
-    ) as any;
-    jest.spyOn(instance, "requireOperation").mockResolvedValue(operation);
-    jest.spyOn(instance, "lockResources").mockResolvedValue(
-      resources.map((resourceKey) => ({
-        resource_key: resourceKey,
-        owner_operation_id: operationId,
-        fence_epoch: BigInt(
-          fenceEpochs[resourceKey as keyof typeof fenceEpochs],
-        ),
-      })),
-    );
-    jest
-      .spyOn(instance, "lockOperation")
-      .mockResolvedValue({ id: operationId, state: "CHECKED" });
-    const release = jest.spyOn(instance, "releaseOwnedResources");
+    const { service, release } = disclosureServiceFor(disclosure, {
+      operationId,
+      state: "COMMITTED",
+      roomId: disclosure.requestMetadata.roomId,
+      requesterSubject: a,
+      receipt: chatReceipt,
+    });
     try {
       await expect(
-        instance.finalizeDisclosure(
+        service.finalizeDisclosure(
           {
-            id: "chat-backend-service",
+            ...chat,
             scope: "safety:operations:disclosure:finalize",
           },
           operationId,
@@ -451,8 +485,8 @@ describe("SafetyOrderingService Chat verification", () => {
       profile: { revision: 8 },
     };
     const roomId = "00000000-0000-4000-8000-000000000004";
-    const operation = {
-      id: operationId,
+    const disclosure = {
+      ...operation,
       operationType: "DISCLOSURE",
       callerServiceId: "chat-backend-service",
       state: "CHECKED",
@@ -465,7 +499,7 @@ describe("SafetyOrderingService Chat verification", () => {
       resourceKeys: resources,
       fenceEpochs,
       sourceRevisions,
-    };
+    } satisfies SafetyOperation;
     const roomCommitReceipt = {
       kind: "CHAT_DISCLOSURE_COMMITTED",
       operationId,
@@ -510,59 +544,24 @@ describe("SafetyOrderingService Chat verification", () => {
       transactionId: "124",
       occurredAt: "2026-11-29T12:00:00.000Z",
     };
-    const prisma = {
-      $transaction: jest.fn(async (callback: (tx: unknown) => unknown) =>
-        callback({
-          safetyOperation: { update: jest.fn() },
-        }),
-      ),
-    };
-    const instance = new SafetyOrderingService(
-      prisma as unknown as AuthSafetyPrismaService,
-      undefined,
-      {
-        verifyDisclosure: jest.fn().mockResolvedValue({
-          operationId,
-          state: "HANDOFF_COMPLETED",
-          roomId,
-          requesterSubject: a,
-          counterpartSubject: b,
-          requestHash,
-          resourceKeys: resources,
-          fenceEpochs,
-          sourceRevisions,
-          receipt: terminalReceipt,
-          roomCommitReceipt,
-        }),
-      } as never,
-    ) as any;
-    jest.spyOn(instance, "requireOperation").mockResolvedValue(operation);
-    jest.spyOn(instance, "lockResources").mockResolvedValue(
-      resources.map((resourceKey) => ({
-        resource_key: resourceKey,
-        owner_operation_id: operationId,
-        fence_epoch: BigInt(
-          fenceEpochs[resourceKey as keyof typeof fenceEpochs],
-        ),
-      })),
-    );
-    jest.spyOn(instance, "lockOperation").mockResolvedValue({
-      id: operationId,
-      state: "CHECKED",
-      chatReceipt: null,
+    const { service, release } = disclosureServiceFor(disclosure, {
+      operationId,
+      state: "HANDOFF_COMPLETED",
+      roomId,
+      requesterSubject: a,
+      counterpartSubject: b,
+      requestHash,
+      resourceKeys: resources,
+      fenceEpochs,
+      sourceRevisions,
+      receipt: terminalReceipt,
+      roomCommitReceipt,
     });
-    const release = jest
-      .spyOn(instance, "releaseOwnedResources")
-      .mockResolvedValue(undefined);
-    jest.spyOn(instance, "advanceWaiters").mockResolvedValue(undefined);
-    jest
-      .spyOn(instance, "getOperation")
-      .mockResolvedValue({ operationId, state: "FINALIZED" });
     try {
       await expect(
-        instance.finalizeDisclosure(
+        service.finalizeDisclosure(
           {
-            id: "chat-backend-service",
+            ...chat,
             scope: "safety:operations:disclosure:finalize",
           },
           operationId,
@@ -571,20 +570,23 @@ describe("SafetyOrderingService Chat verification", () => {
       ).rejects.toThrow("handoff");
       expect(release).not.toHaveBeenCalled();
       await expect(
-        instance.finalizeDisclosure(
+        service.finalizeDisclosure(
           {
-            id: "chat-backend-service",
+            ...chat,
             scope: "safety:operations:disclosure:finalize",
           },
           operationId,
           terminalReceipt,
         ),
       ).resolves.toMatchObject({ state: "FINALIZED" });
-      expect(release).toHaveBeenCalledWith(
-        expect.anything(),
-        operationId,
-        resources,
-      );
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledWith({
+        where: {
+          resourceKey: { in: resources },
+          ownerOperationId: operationId,
+        },
+        data: { ownerOperationId: null },
+      });
     } finally {
       if (prior === undefined) delete process.env.AUTH_DISCLOSURE_ENABLED;
       else process.env.AUTH_DISCLOSURE_ENABLED = prior;

@@ -10,6 +10,7 @@ import {
 } from "@nestjs/common";
 import {
   Prisma,
+  SafetyOperation,
   SafetyOperationState,
   SafetyOperationType,
 } from "@prisma/client";
@@ -29,10 +30,14 @@ import {
   HistoryIdentityReservationDto,
   HistoryReadReservationDto,
 } from "./history-read.dto";
-import { ProfilePairStateClient } from "./profile-pair-state.client";
+import {
+  AuthoritativeProfilePairState,
+  ProfilePairStateClient,
+} from "./profile-pair-state.client";
 import {
   ChatMatchJournalClient,
   ChatMatchOperationBinding,
+  ChatMatchProposalParticipantBinding,
 } from "./chat-match-journal.client";
 
 const ACTIVE_STATES: SafetyOperationState[] = [
@@ -59,6 +64,22 @@ export interface AuthAccountMutation {
   commandHash: string;
   commit: (tx: Prisma.TransactionClient) => Promise<unknown>;
 }
+
+type SafetyOperationView = Awaited<
+  ReturnType<SafetyOrderingService["getOperation"]>
+>;
+type MatchPermitOperation = Pick<
+  SafetyOperation,
+  | "state"
+  | "requestMetadata"
+  | "sourceRevisions"
+  | "resourceKeys"
+  | "fenceEpochs"
+> &
+  (
+    | Pick<SafetyOperation, "id" | "operationType">
+    | Pick<SafetyOperationView, "operationId" | "type">
+  );
 
 interface ResourceSnapshot {
   resource_key: string;
@@ -343,7 +364,7 @@ export class SafetyOrderingService implements OnModuleInit {
         "Chat durable proposal source is unavailable",
       );
     }
-    let proposalParticipants;
+    let proposalParticipants: ChatMatchProposalParticipantBinding[];
     try {
       proposalParticipants = await this.chatMatchJournal.inspectProposal(
         input.proposalId.toLowerCase(),
@@ -435,7 +456,7 @@ export class SafetyOrderingService implements OnModuleInit {
       revokedAt: Date | null;
       expiresAt: Date;
     }>;
-    let pairState;
+    let pairState: AuthoritativeProfilePairState;
     try {
       accountRows = await this.prisma.user.findMany({
         where: { id: { in: subjects } },
@@ -540,7 +561,7 @@ export class SafetyOrderingService implements OnModuleInit {
     const sourceRevisions = {
       accounts: Object.fromEntries(
         subjects.map((subject) => {
-          const account = accounts.get(subject)!;
+          const account = accounts.get(subject);
           return [
             subject,
             {
@@ -567,7 +588,7 @@ export class SafetyOrderingService implements OnModuleInit {
         originatingSessionPolicy: "OWNER_APPROVED_EXACT_ACTIVE_AUTH_SESSION",
         sessions: Object.fromEntries(
           participants.map((participant) => {
-            const session = sessions.get(participant.originatingSessionId)!;
+            const session = sessions.get(participant.originatingSessionId);
             return [
               participant.authSubject,
               {
@@ -799,7 +820,7 @@ export class SafetyOrderingService implements OnModuleInit {
         }
         const counterpartSubject = participantSubjects.find(
           (subject) => subject !== requesterSubject,
-        )!;
+        );
         const sourceRevisions = operation.sourceRevisions;
         const permitClaims = {
           operationId: operation.operationId,
@@ -836,7 +857,7 @@ export class SafetyOrderingService implements OnModuleInit {
       accountStatusVersion: number;
       isVerified: boolean;
     }>;
-    let pairState;
+    let pairState: AuthoritativeProfilePairState;
     let chatState: Record<string, unknown>;
     try {
       [accountRows, pairState, chatState] = await Promise.all([
@@ -903,7 +924,7 @@ export class SafetyOrderingService implements OnModuleInit {
     const sourceRevisions = {
       accounts: Object.fromEntries(
         participantSubjects.map((subject) => {
-          const account = accounts.get(subject)!;
+          const account = accounts.get(subject);
           return [
             subject,
             {
@@ -969,7 +990,7 @@ export class SafetyOrderingService implements OnModuleInit {
     }
     const counterpartSubject = participantSubjects.find(
       (subject) => subject !== requesterSubject,
-    )!;
+    );
     const persistedOperation = await this.requireOperation(input.operationId);
     const permitClaims = {
       operationId: operation.operationId,
@@ -1138,69 +1159,42 @@ export class SafetyOrderingService implements OnModuleInit {
       evidence.operationId !== operationId ||
       evidence.roomId !== metadata?.roomId ||
       evidence.requesterSubject !== metadata?.requesterSubject ||
-      !receipt ||
-      typeof receipt !== "object" ||
-      Array.isArray(receipt) ||
+      !isRecord(receipt) ||
       !this.sameJson(receipt, submittedReceipt) ||
       !this.validDisclosureDispatchEvidence(submittedReceipt) ||
-      (receipt as Record<string, unknown>).kind !==
-        "CHAT_DISCLOSURE_HANDOFF_COMPLETED" ||
-      (receipt as Record<string, unknown>).operationId !== operationId ||
-      (receipt as Record<string, unknown>).requestHash !==
-        operation.requestHash ||
-      (receipt as Record<string, unknown>).roomId !== metadata?.roomId ||
-      (receipt as Record<string, unknown>).requesterSubject !==
-        metadata?.requesterSubject ||
-      (receipt as Record<string, unknown>).counterpartSubject !==
+      receipt.kind !== "CHAT_DISCLOSURE_HANDOFF_COMPLETED" ||
+      receipt.operationId !== operationId ||
+      receipt.requestHash !== operation.requestHash ||
+      receipt.roomId !== metadata?.roomId ||
+      receipt.requesterSubject !== metadata?.requesterSubject ||
+      receipt.counterpartSubject !==
         (Array.isArray(metadata?.participantSubjects)
           ? metadata.participantSubjects.find(
               (subject) => subject !== metadata.requesterSubject,
             )
           : undefined) ||
-      (receipt as Record<string, unknown>).chatRequestHash !==
-        operation.requestHash ||
-      !evidence.roomCommitReceipt ||
-      typeof evidence.roomCommitReceipt !== "object" ||
-      Array.isArray(evidence.roomCommitReceipt) ||
-      (evidence.roomCommitReceipt as Record<string, unknown>).kind !==
-        "CHAT_DISCLOSURE_COMMITTED" ||
-      (evidence.roomCommitReceipt as Record<string, unknown>).operationId !==
-        operationId ||
-      (evidence.roomCommitReceipt as Record<string, unknown>).payloadHash !==
-        operation.requestHash ||
-      (receipt as Record<string, unknown>).roomCommitReceiptHash !==
+      receipt.chatRequestHash !== operation.requestHash ||
+      !isRecord(evidence.roomCommitReceipt) ||
+      evidence.roomCommitReceipt.kind !== "CHAT_DISCLOSURE_COMMITTED" ||
+      evidence.roomCommitReceipt.operationId !== operationId ||
+      evidence.roomCommitReceipt.payloadHash !== operation.requestHash ||
+      receipt.roomCommitReceiptHash !==
         createHash("sha256")
           .update(this.stableJson(evidence.roomCommitReceipt))
           .digest("hex") ||
-      typeof (receipt as Record<string, unknown>).receiptId !== "string" ||
-      typeof (receipt as Record<string, unknown>).dispatchOwnerId !==
-        "string" ||
-      !/^[0-9a-f-]{36}$/i.test(
-        String((receipt as Record<string, unknown>).dispatchOwnerId),
-      ) ||
-      typeof (receipt as Record<string, unknown>).payloadHash !== "string" ||
-      !/^[a-f0-9]{64}$/i.test(
-        String((receipt as Record<string, unknown>).payloadHash),
-      ) ||
-      !Number.isInteger((receipt as Record<string, unknown>).byteLength) ||
-      Number((receipt as Record<string, unknown>).byteLength) < 0 ||
-      typeof (receipt as Record<string, unknown>).occurredAt !== "string" ||
-      !Number.isFinite(
-        Date.parse(String((receipt as Record<string, unknown>).occurredAt)),
-      ) ||
-      !this.sameJson(
-        (receipt as Record<string, unknown>).resourceKeys,
-        operation.resourceKeys,
-      ) ||
-      !this.sameJson(
-        (receipt as Record<string, unknown>).fenceEpochs,
-        operation.fenceEpochs,
-      ) ||
-      !this.sameJson(
-        (receipt as Record<string, unknown>).sourceRevisions,
-        operation.sourceRevisions,
-      ) ||
-      typeof (receipt as Record<string, unknown>).transactionId !== "string"
+      typeof receipt.receiptId !== "string" ||
+      typeof receipt.dispatchOwnerId !== "string" ||
+      !/^[0-9a-f-]{36}$/i.test(receipt.dispatchOwnerId) ||
+      typeof receipt.payloadHash !== "string" ||
+      !/^[a-f0-9]{64}$/i.test(receipt.payloadHash) ||
+      !Number.isInteger(receipt.byteLength) ||
+      Number(receipt.byteLength) < 0 ||
+      typeof receipt.occurredAt !== "string" ||
+      !Number.isFinite(Date.parse(receipt.occurredAt)) ||
+      !this.sameJson(receipt.resourceKeys, operation.resourceKeys) ||
+      !this.sameJson(receipt.fenceEpochs, operation.fenceEpochs) ||
+      !this.sameJson(receipt.sourceRevisions, operation.sourceRevisions) ||
+      typeof receipt.transactionId !== "string"
     ) {
       throw new ConflictException(
         "Chat DISCLOSURE handoff receipt is forged or mismatched",
@@ -2147,7 +2141,7 @@ export class SafetyOrderingService implements OnModuleInit {
     }
     const binding = this.matchBinding(operation);
     const evidence = await this.chatMatchJournal.verifyOperation(operationId);
-    this.assertCommittedMatchEvidence(operation, binding, evidence);
+    this.assertCommittedMatchEvidence(binding, evidence);
 
     const releasedKeys = await this.prisma.$transaction(async (tx) => {
       const resources = await this.lockResources(tx, operation.resourceKeys);
@@ -2204,8 +2198,8 @@ export class SafetyOrderingService implements OnModuleInit {
     }
     if (operation.state === "FINALIZED") {
       if (
-        operation.chatReceipt &&
-        this.sameJson((operation.chatReceipt as any).state, "ABORTED")
+        isRecord(operation.chatReceipt) &&
+        this.sameJson(operation.chatReceipt.state, "ABORTED")
       ) {
         return this.getOperation(operationId, caller);
       }
@@ -2218,7 +2212,7 @@ export class SafetyOrderingService implements OnModuleInit {
     }
     const binding = this.matchBinding(operation);
     const tombstone = await this.chatMatchJournal.writeAbortTombstone(binding);
-    this.assertAbortedMatchEvidence(operation, binding, tombstone);
+    this.assertAbortedMatchEvidence(binding, tombstone);
 
     const releasedKeys = await this.prisma.$transaction(async (tx) => {
       const resources = await this.lockResources(tx, operation.resourceKeys);
@@ -2727,33 +2721,18 @@ export class SafetyOrderingService implements OnModuleInit {
         evidence.operationId !== operation.id ||
         evidence.roomId !== metadata?.roomId ||
         evidence.requesterSubject !== metadata?.requesterSubject ||
-        !terminal ||
-        typeof terminal !== "object" ||
-        Array.isArray(terminal) ||
+        !isRecord(terminal) ||
         !this.sameJson(terminal, receipt) ||
-        (terminal as Record<string, unknown>).kind !== "NO_PROTECTED_EFFECT" ||
-        (terminal as Record<string, unknown>).operationId !== operation.id ||
-        (terminal as Record<string, unknown>).payloadHash !==
-          operation.requestHash ||
-        (terminal as Record<string, unknown>).noIdentityHandoff !== true ||
-        !this.sameJson(
-          (terminal as Record<string, unknown>).resourceKeys,
-          operation.resourceKeys,
-        ) ||
-        !this.sameJson(
-          (terminal as Record<string, unknown>).fenceEpochs,
-          operation.fenceEpochs,
-        ) ||
-        !this.sameJson(
-          (terminal as Record<string, unknown>).sourceRevisions,
-          operation.sourceRevisions,
-        ) ||
-        typeof (terminal as Record<string, unknown>).roomCommitReceiptHash !==
-          "string" ||
-        !/^[a-f0-9]{64}$/i.test(
-          String((terminal as Record<string, unknown>).roomCommitReceiptHash),
-        ) ||
-        typeof (terminal as Record<string, unknown>).transactionId !== "string"
+        terminal.kind !== "NO_PROTECTED_EFFECT" ||
+        terminal.operationId !== operation.id ||
+        terminal.payloadHash !== operation.requestHash ||
+        terminal.noIdentityHandoff !== true ||
+        !this.sameJson(terminal.resourceKeys, operation.resourceKeys) ||
+        !this.sameJson(terminal.fenceEpochs, operation.fenceEpochs) ||
+        !this.sameJson(terminal.sourceRevisions, operation.sourceRevisions) ||
+        typeof terminal.roomCommitReceiptHash !== "string" ||
+        !/^[a-f0-9]{64}$/i.test(terminal.roomCommitReceiptHash) ||
+        typeof terminal.transactionId !== "string"
       ) {
         throw new ConflictException(
           "Chat DISCLOSURE no-dispatch receipt is forged or mismatched",
@@ -3115,18 +3094,23 @@ export class SafetyOrderingService implements OnModuleInit {
       state.requesterSubject !== binding.requesterSubject ||
       state.state !== "ELIGIBLE" ||
       state.source !== "POSTGRESQL" ||
-      !["READY", "DISPATCHED"].includes(String(state.revealOutcome)) ||
+      (state.revealOutcome !== "READY" &&
+        state.revealOutcome !== "DISPATCHED") ||
       state.consentLockedAt == null ||
       state.decisionA !== true ||
       state.decisionB !== true ||
       state.safetyRestricted !== false ||
-      state.noMessageTermination !== false
+      state.noMessageTermination !== false ||
+      typeof state.matchAt !== "string" ||
+      typeof state.firstMessageAt !== "string" ||
+      typeof state.databaseNow !== "string" ||
+      typeof state.eligibleAt !== "string"
     )
       return false;
-    const matchAt = Date.parse(String(state.matchAt));
-    const firstMessageAt = Date.parse(String(state.firstMessageAt));
-    const databaseNow = Date.parse(String(state.databaseNow));
-    const eligibleAt = Date.parse(String(state.eligibleAt));
+    const matchAt = Date.parse(state.matchAt);
+    const firstMessageAt = Date.parse(state.firstMessageAt);
+    const databaseNow = Date.parse(state.databaseNow);
+    const eligibleAt = Date.parse(state.eligibleAt);
     const expectedRoomState =
       state.roomStatus === "ACTIVE" ||
       (state.roomStatus === "EXPIRED" &&
@@ -3222,7 +3206,7 @@ export class SafetyOrderingService implements OnModuleInit {
   }
 
   private matchSourceCheckResult(
-    operation: any,
+    operation: SafetyOperationView,
     reused: boolean,
     commitmentTestEnabled = this.matchCommitmentTestEnabled() ||
       this.matchProductionEnabled(),
@@ -3232,7 +3216,7 @@ export class SafetyOrderingService implements OnModuleInit {
       : null;
     return {
       ...operation,
-      state: "CHECKED",
+      state: "CHECKED" as const,
       sourceCheckStatus: "PASSED",
       sourceCheckPassed: true,
       sourceCheckReused: reused,
@@ -3299,41 +3283,35 @@ export class SafetyOrderingService implements OnModuleInit {
     );
   }
 
-  private matchPermitForOperation(
-    operation: any,
-  ): Record<string, unknown> | null {
-    const operationId = operation.operationId ?? operation.id;
-    const metadata = operation.requestMetadata;
-    const sourceRevisions = operation.sourceRevisions;
+  private matchPermitForOperation(operation: MatchPermitOperation) {
+    const { requestMetadata: metadata, sourceRevisions } = operation;
+    const operationId =
+      "operationId" in operation ? operation.operationId : operation.id;
+    const type = "type" in operation ? operation.type : operation.operationType;
     if (
       !(this.matchCommitmentTestEnabled() || this.matchProductionEnabled()) ||
-      (operation.operationType !== "MATCH" && operation.type !== "MATCH") ||
+      type !== "MATCH" ||
       operation.state !== "CHECKED" ||
-      !metadata ||
-      typeof metadata !== "object" ||
-      Array.isArray(metadata) ||
-      !sourceRevisions ||
-      typeof sourceRevisions !== "object" ||
-      Array.isArray(sourceRevisions) ||
-      (sourceRevisions as any).eligibility?.sourceCheckOnly !== false ||
+      !isRecord(metadata) ||
+      !isRecord(sourceRevisions) ||
+      !isRecord(sourceRevisions.eligibility) ||
+      sourceRevisions.eligibility.sourceCheckOnly !== false ||
       (this.matchCommitmentTestEnabled()
-        ? (sourceRevisions as any).eligibility?.permitPolicy !==
-          "C17_DISPOSABLE_MATCH_V1"
-        : (sourceRevisions as any).eligibility?.permitPolicy !== "MATCH_V1")
+        ? sourceRevisions.eligibility.permitPolicy !== "C17_DISPOSABLE_MATCH_V1"
+        : sourceRevisions.eligibility.permitPolicy !== "MATCH_V1")
     ) {
       return null;
     }
-    const value = metadata as Record<string, unknown>;
     if (
-      typeof value.proposalId !== "string" ||
-      typeof value.chatOperationId !== "string"
+      typeof metadata.proposalId !== "string" ||
+      typeof metadata.chatOperationId !== "string"
     )
       return null;
     const binding = {
       operationId,
-      chatOperationId: value.chatOperationId,
-      proposalId: value.proposalId,
-      participants: value.participants,
+      chatOperationId: metadata.chatOperationId,
+      proposalId: metadata.proposalId,
+      participants: metadata.participants,
       resourceKeys: [...operation.resourceKeys].sort(),
       fenceEpochs: this.jsonRecord(operation.fenceEpochs),
       sourceRevisions,
@@ -3349,49 +3327,31 @@ export class SafetyOrderingService implements OnModuleInit {
     };
   }
 
-  private matchBinding(operation: any): ChatMatchOperationBinding {
+  private matchBinding(operation: SafetyOperation): ChatMatchOperationBinding {
     const metadata = operation.requestMetadata;
-    if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+    if (!isRecord(metadata)) {
       throw new ConflictException(
         "MATCH request binding is missing from the durable SOC record",
       );
     }
-    const value = metadata as Record<string, unknown>;
-    const participants = value.participants;
+    const participants: unknown = metadata.participants;
     if (
-      typeof value.chatOperationId !== "string" ||
-      typeof value.proposalId !== "string" ||
+      typeof metadata.chatOperationId !== "string" ||
+      typeof metadata.proposalId !== "string" ||
       !Array.isArray(participants) ||
       participants.length !== 2 ||
-      participants.some(
-        (participant) =>
-          !participant ||
-          typeof participant !== "object" ||
-          typeof (participant as Record<string, unknown>).authSubject !==
-            "string" ||
-          typeof (participant as Record<string, unknown>).searchId !==
-            "string" ||
-          typeof (participant as Record<string, unknown>).generation !==
-            "string" ||
-          typeof (participant as Record<string, unknown>)
-            .originatingSessionId !== "string",
-      )
+      !participants.every(isChatAbortParticipant)
     ) {
       throw new ConflictException("MATCH request binding is malformed");
     }
-    const sourceRevisions =
-      operation.sourceRevisions &&
-      typeof operation.sourceRevisions === "object" &&
-      !Array.isArray(operation.sourceRevisions)
-        ? (operation.sourceRevisions as Record<string, unknown>)
-        : {};
+    const sourceRevisions = isRecord(operation.sourceRevisions)
+      ? operation.sourceRevisions
+      : {};
     return {
       operationId: operation.id,
-      chatOperationId: value.chatOperationId,
-      proposalId: value.proposalId,
-      participants: (
-        participants as ChatMatchOperationBinding["participants"]
-      ).map((participant) => ({
+      chatOperationId: metadata.chatOperationId,
+      proposalId: metadata.proposalId,
+      participants: participants.map((participant) => ({
         authSubject: participant.authSubject.toLowerCase(),
         searchId: participant.searchId.toLowerCase(),
         generation: participant.generation,
@@ -3404,7 +3364,7 @@ export class SafetyOrderingService implements OnModuleInit {
   }
 
   private assertOwnedMatchResources(
-    operation: any,
+    operation: SafetyOperation,
     resources: ResourceSnapshot[],
   ): void {
     if (
@@ -3428,7 +3388,6 @@ export class SafetyOrderingService implements OnModuleInit {
   }
 
   private assertAbortedMatchEvidence(
-    _operation: any,
     binding: ChatMatchOperationBinding,
     evidence: Record<string, unknown>,
   ): void {
@@ -3456,7 +3415,6 @@ export class SafetyOrderingService implements OnModuleInit {
   }
 
   private assertCommittedMatchEvidence(
-    _operation: any,
     binding: ChatMatchOperationBinding,
     evidence: Record<string, unknown>,
   ): void {

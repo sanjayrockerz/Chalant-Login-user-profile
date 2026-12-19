@@ -26,7 +26,9 @@ describe("B2C9 test fault point", () => {
     process.env.B2C9_TEST_FAULTS = "enabled";
     const fetch = jest.spyOn(global, "fetch");
 
-    await expect(b2c9TestFaultPoint("auth.soc.held.before-response", "test-operation")).resolves.toBeUndefined();
+    await expect(
+      b2c9TestFaultPoint("auth.soc.held.before-response", "test-operation"),
+    ).resolves.toBeUndefined();
     expect(fetch).not.toHaveBeenCalled();
   });
 });
