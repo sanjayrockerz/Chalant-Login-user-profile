@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleDestroy } from "@nestjs/common";
+import { Injectable, Logger, OnApplicationShutdown } from "@nestjs/common";
 import { ConfigService } from "../config/config.service";
 import { Redis, RedisOptions } from "ioredis";
 
@@ -20,7 +20,7 @@ interface WindowIncrementResult {
 }
 
 @Injectable()
-export class RedisService implements OnModuleDestroy {
+export class RedisService implements OnApplicationShutdown {
   private readonly logger = new Logger(RedisService.name);
   private readonly client: Redis;
 
@@ -42,7 +42,7 @@ export class RedisService implements OnModuleDestroy {
       this.logger.log("Redis connection established"),
     );
     this.client.on("error", (err) =>
-      this.logger.error("Redis connection error", err as Error),
+      this.logger.error("Redis connection error", err),
     );
     this.client.on("close", () => this.logger.warn("Redis connection closed"));
   }
@@ -51,7 +51,7 @@ export class RedisService implements OnModuleDestroy {
     return this.client;
   }
 
-  async onModuleDestroy(): Promise<void> {
+  async onApplicationShutdown(): Promise<void> {
     try {
       await this.client.quit();
     } catch (error) {

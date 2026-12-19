@@ -17,7 +17,8 @@ export class AccountDeletionRecoveryWorker
 {
   private readonly logger = new Logger(AccountDeletionRecoveryWorker.name);
   private timer?: NodeJS.Timeout;
-  private running = false;
+  private stopping = false;
+  private active?: Promise<void>;
 
   constructor(
     private readonly deletion: AccountDeletionService,
@@ -34,17 +35,28 @@ export class AccountDeletionRecoveryWorker
     void this.recoverOnce();
   }
 
-  onModuleDestroy(): void {
+  async onModuleDestroy(): Promise<void> {
+    this.stopping = true;
     if (this.timer) clearInterval(this.timer);
+    await this.active;
   }
 
   async recoverOnce(): Promise<void> {
     if (
-      this.running ||
+      this.stopping ||
+      this.active !== undefined ||
       this.config.get("AUTH_ACCOUNT_DELETION_ENABLED") !== true
     )
       return;
-    this.running = true;
+    this.active = this.runBatch();
+    try {
+      await this.active;
+    } finally {
+      this.active = undefined;
+    }
+  }
+
+  private async runBatch(): Promise<void> {
     try {
       await this.deletion.recoverPendingDeletions(RECOVERY_BATCH_SIZE);
     } catch (error) {
@@ -54,8 +66,6 @@ export class AccountDeletionRecoveryWorker
           errorName: error instanceof Error ? error.name : "UnknownError",
         }),
       );
-    } finally {
-      this.running = false;
     }
   }
 }

@@ -1,19 +1,3 @@
-/**
- * Health Service Stub
- *
- * Service for performing health checks on application dependencies.
- * This stub enables TypeScript compilation and NestJS DI resolution.
- *
- * TODO: Replace with actual health service implementation
- * - Implement database connectivity checks
- * - Implement Redis connectivity checks
- * - Implement external service health checks
- * - Add performance metrics collection
- *
- * Consumers: health.controller.ts
- * Priority: Medium (health monitoring)
- */
-
 import { Injectable, Logger } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.module";
 import { RedisService } from "../redis/redis.service";
@@ -54,12 +38,6 @@ export class HealthService {
   async getHealthStatus(): Promise<HealthStatus> {
     this.logger.debug("Health check requested");
 
-    // TODO: Implement actual health checks
-    // - Check database connection
-    // - Check Redis connection
-    // - Check email service availability
-    // - Collect performance metrics
-
     const status: HealthStatus = {
       status: "ok",
       timestamp: new Date().toISOString(),
@@ -89,7 +67,6 @@ export class HealthService {
    */
   private async checkDatabase(): Promise<"ok" | "error"> {
     try {
-      // TODO: Implement actual database health check
       // - Test connection
       // - Test query execution
       // - Check connection pool status
@@ -107,7 +84,6 @@ export class HealthService {
    */
   private async checkRedis(): Promise<"ok" | "error"> {
     try {
-      // TODO: Implement actual Redis health check
       // - Test connection
       // - Test ping command
       // - Check memory usage
@@ -124,7 +100,6 @@ export class HealthService {
    */
   private async checkEmail(): Promise<"ok" | "error"> {
     try {
-      // TODO: Implement actual email service health check
       // - Test SMTP connection
       // - Test API connectivity for SES/SendGrid
       // - Check quota limits

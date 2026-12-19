@@ -1,3 +1,4 @@
+import type { Express } from "express";
 import { Logger } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import helmet from "helmet";
@@ -17,13 +18,8 @@ async function bootstrap(): Promise<void> {
   const logger = new Logger("Bootstrap");
   const config = app.get(ConfigService);
 
-  const httpAdapter = app.getHttpAdapter();
-  if (typeof (httpAdapter as any).getInstance === "function") {
-    const server = (httpAdapter as any).getInstance();
-    if (server?.set) {
-      server.set("trust proxy", 1);
-    }
-  }
+  app.enableShutdownHooks(["SIGINT", "SIGTERM"]);
+  (app.getHttpAdapter().getInstance() as Express).set("trust proxy", 1);
 
   const corsOrigin = config.get("CORS_ORIGIN");
   const allowedOrigins =

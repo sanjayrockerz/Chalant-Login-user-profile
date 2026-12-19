@@ -1,18 +1,3 @@
-/**
- * Prisma Database Module Stub
- *
- * Provides Prisma ORM configuration and connection management for PostgreSQL.
- * This stub enables TypeScript compilation and NestJS DI resolution.
- *
- * TODO: Replace with actual Prisma configuration
- * - Configure database connection string from environment
- * - Add connection pooling and monitoring
- * - Implement proper error handling and retry logic
- *
- * Consumers: app.module.ts, database services
- * Priority: Critical (blocks compilation)
- */
-
 import { Module, Global } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 
@@ -111,8 +96,8 @@ export class PrismaService extends PrismaClient {
     }
   }
 
-  async onModuleDestroy() {
-    // TODO: Implement graceful shutdown
+  async onApplicationShutdown() {
+    // Worker destruction must finish before either connection pool closes.
     await this.$disconnect();
   }
 }
@@ -141,7 +126,7 @@ export class AuthSafetyPrismaService extends PrismaClient {
     }
   }
 
-  async onModuleDestroy() {
+  async onApplicationShutdown() {
     await this.$disconnect();
   }
 }

@@ -1,3 +1,4 @@
+import type { Server } from "node:http";
 process.env.DATABASE_URL = "postgresql://test:test@127.0.0.1:5432/test";
 process.env.DATABASE_URL_AUTH = process.env.DATABASE_URL;
 process.env.AUTH_SAFETY_DATABASE_URL =
@@ -133,7 +134,7 @@ describe("AppModule", () => {
         : route.endsWith("status")
           ? "post"
           : "get";
-      await request(app.getHttpServer())
+      await request(app.getHttpServer() as Server)
         [method](route)
         .expect((response) => {
           if (response.status !== 401) {
@@ -173,10 +174,10 @@ describe("AppModule", () => {
     const app = moduleRef.createNestApplication();
     await app.init();
 
-    await request(app.getHttpServer())
+    await request(app.getHttpServer() as Server)
       .delete("/users/00000000-0000-4000-8000-000000000101")
       .expect(404);
-    await request(app.getHttpServer())
+    await request(app.getHttpServer() as Server)
       .delete("/users/00000000-0000-4000-8000-000000000101")
       .set("authorization", "Bearer not-a-valid-token")
       .expect(404);

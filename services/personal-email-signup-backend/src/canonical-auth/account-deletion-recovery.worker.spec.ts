@@ -35,4 +35,30 @@ describe("AccountDeletionRecoveryWorker", () => {
     expect(deletion.recoverPendingDeletions).toHaveBeenCalledTimes(1);
     expect(deletion.recoverPendingDeletions).toHaveBeenCalledWith(25);
   });
+
+  it("drains the in-flight batch on shutdown and accepts no more polls", async () => {
+    let release!: () => void;
+    const recoverPendingDeletions = jest.fn(
+      () =>
+        new Promise<void>((done) => {
+          release = done;
+        }),
+    );
+    const worker = new AccountDeletionRecoveryWorker(
+      { recoverPendingDeletions } as never,
+      { get: () => true } as never,
+    );
+    const batch = worker.recoverOnce();
+    let closed = false;
+    const shutdown = worker.onModuleDestroy().then(() => {
+      closed = true;
+    });
+    await Promise.resolve();
+    expect(closed).toBe(false);
+    release();
+    await Promise.all([batch, shutdown]);
+    await worker.recoverOnce();
+    expect(closed).toBe(true);
+    expect(recoverPendingDeletions).toHaveBeenCalledTimes(1);
+  });
 });
