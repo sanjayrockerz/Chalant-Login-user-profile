@@ -184,6 +184,24 @@ export class SafetyReceiptDto {
 }
 
 export class DisclosureHandoffReceiptDto {
+  @IsOptional()
+  @IsIn([2])
+  receiptVersion?: number;
+
+  @IsOptional()
+  @IsDateString()
+  dispatchStartedAt?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^[a-f0-9]{64}$/)
+  permitId?: string;
+
+  @IsOptional()
+  @IsString()
+  @Length(1, 4096)
+  dispatchProof?: string;
+
   @IsString()
   @Length(1, 128)
   receiptId!: string;

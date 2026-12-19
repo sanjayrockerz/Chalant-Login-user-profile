@@ -277,6 +277,20 @@ export class ChatMatchJournalClient {
     return result;
   }
 
+  async verifyHistoryRead(
+    operationId: string,
+  ): Promise<Record<string, unknown>> {
+    const result = await this.request(
+      "/api/v1/internal/v1/anon-chat/safety/history-reads/verify",
+      { operationId },
+      "chat:history-read:verify",
+    );
+    if (result.operationId !== operationId) {
+      throw new ConflictException("Chat history journal operation mismatch");
+    }
+    return result;
+  }
+
   async verifyDisclosure(
     operationId: string,
   ): Promise<Record<string, unknown>> {

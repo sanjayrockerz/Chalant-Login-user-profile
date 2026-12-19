@@ -22,6 +22,10 @@ import {
   SafetyRecoveryRequiredDto,
   SafetyReceiptDto,
 } from "./safety-ordering.dto";
+import {
+  HistoryIdentityReservationDto,
+  HistoryReadReservationDto,
+} from "./history-read.dto";
 import { SafetyCaller, SafetyOrderingService } from "./safety-ordering.service";
 import { SafetyServiceCredentialVerifier } from "./safety-service-credential-verifier";
 
@@ -89,6 +93,54 @@ export class SafetyOrderingController {
       "safety:operations:disclosure:reserve",
     );
     return this.safety.reserveDisclosure(caller, body);
+  }
+
+  @Post("history-read-reservations")
+  @HttpCode(HttpStatus.OK)
+  async reserveHistoryRead(
+    @Body() body: HistoryReadReservationDto,
+    @Headers() headers: Record<string, string | string[] | undefined>,
+  ) {
+    const caller = await this.authorize(
+      "POST",
+      `${BASE_PATH}/history-read-reservations`,
+      body,
+      headers,
+      "safety:operations:history:reserve",
+    );
+    return this.safety.reserveHistoryRead(caller, body);
+  }
+
+  @Post("history-identity-reservations")
+  @HttpCode(HttpStatus.OK)
+  async reserveHistoryIdentity(
+    @Body() body: HistoryIdentityReservationDto,
+    @Headers() headers: Record<string, string | string[] | undefined>,
+  ) {
+    const caller = await this.authorize(
+      "POST",
+      `${BASE_PATH}/history-identity-reservations`,
+      body,
+      headers,
+      "safety:operations:history-identity:reserve",
+    );
+    return this.safety.reserveHistoryIdentity(caller, body);
+  }
+
+  @Post(":operationId/settle-history-read")
+  @HttpCode(HttpStatus.OK)
+  async settleHistoryRead(
+    @Param("operationId", new ParseUUIDPipe()) operationId: string,
+    @Headers() headers: Record<string, string | string[] | undefined>,
+  ) {
+    const caller = await this.authorize(
+      "POST",
+      `${BASE_PATH}/${operationId}/settle-history-read`,
+      null,
+      headers,
+      "safety:operations:history:settle",
+    );
+    return this.safety.settleHistoryRead(caller, operationId);
   }
 
   @Get("recovery/work")

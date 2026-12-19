@@ -53,6 +53,7 @@ enum SafetyOperationType {
   UNBLOCK
   MATCH
   DISCLOSURE
+  HISTORY_READ
 }
 
 enum SafetyOperationState {

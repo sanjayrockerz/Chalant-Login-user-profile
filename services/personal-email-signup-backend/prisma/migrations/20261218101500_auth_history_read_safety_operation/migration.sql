@@ -1,0 +1,1 @@
+ALTER TYPE "SafetyOperationType" ADD VALUE 'HISTORY_READ';

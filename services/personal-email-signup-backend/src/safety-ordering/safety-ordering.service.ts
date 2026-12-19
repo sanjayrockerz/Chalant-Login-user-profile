@@ -13,7 +13,9 @@ import {
   SafetyOperationState,
   SafetyOperationType,
 } from "@prisma/client";
-import { createHash, createPrivateKey } from "crypto";
+import { plainToInstance } from "class-transformer";
+import { validateSync } from "class-validator";
+import { createHash, createPrivateKey, createPublicKey } from "crypto";
 import * as jwt from "jsonwebtoken";
 import { AuthSafetyPrismaService } from "../../prisma/prisma.module";
 import {
@@ -23,6 +25,10 @@ import {
   SafetyReceiptDto,
 } from "./safety-ordering.dto";
 import { b2c9TestFaultPoint } from "./b2c9-test-fault";
+import {
+  HistoryIdentityReservationDto,
+  HistoryReadReservationDto,
+} from "./history-read.dto";
 import { ProfilePairStateClient } from "./profile-pair-state.client";
 import {
   ChatMatchJournalClient,
@@ -807,24 +813,18 @@ export class SafetyOrderingService implements OnModuleInit {
           requestHash: persistedOperation.requestHash,
           policy: "DISCLOSURE_V1",
         };
-        const disclosureToken = jwt.sign(permitClaims, privateKey, {
-          algorithm: "RS256",
-          issuer: "chalant-auth-safety-ordering",
-          audience: "chat-profile-reveal",
-          subject: requesterSubject,
-          expiresIn: 30,
-        });
-        const permitId = createHash("sha256")
-          .update(this.stableJson(permitClaims))
-          .digest("hex");
+        const signedPermit = this.signDisclosurePermit(
+          permitClaims,
+          privateKey,
+          requesterSubject,
+        );
         return {
           ...operation,
           state: "CHECKED",
           permitIssued: true,
           disclosurePermit: {
             ...permitClaims,
-            permitId,
-            token: disclosureToken,
+            ...signedPermit,
           },
         };
       }
@@ -983,7 +983,26 @@ export class SafetyOrderingService implements OnModuleInit {
       requestHash: persistedOperation.requestHash,
       policy: "DISCLOSURE_V1",
     };
-    const disclosureToken = jwt.sign(permitClaims, privateKey, {
+    const signedPermit = this.signDisclosurePermit(
+      permitClaims,
+      privateKey,
+      requesterSubject,
+    );
+    return {
+      ...checked,
+      state: "CHECKED",
+      permitIssued: true,
+      disclosurePermit: { ...permitClaims, ...signedPermit },
+    };
+  }
+
+  private signDisclosurePermit(
+    claims: Record<string, unknown>,
+    privateKey: string,
+    requesterSubject: string,
+  ) {
+    const iat = Math.floor(Date.now() / 1000);
+    const token = jwt.sign({ ...claims, iat }, privateKey, {
       algorithm: "RS256",
       issuer: "chalant-auth-safety-ordering",
       audience: "chat-profile-reveal",
@@ -991,14 +1010,92 @@ export class SafetyOrderingService implements OnModuleInit {
       expiresIn: 30,
     });
     const permitId = createHash("sha256")
-      .update(this.stableJson(permitClaims))
+      .update(this.stableJson(claims))
       .digest("hex");
-    return {
-      ...checked,
-      state: "CHECKED",
-      permitIssued: true,
-      disclosurePermit: { ...permitClaims, permitId, token: disclosureToken },
-    };
+    // The proof has a separate audience and cannot serve as an identity permit.
+    if (
+      process.env.NODE_ENV !== "test" ||
+      process.env.AUTH_DISCLOSURE_HANDOFF_RECEIPT_V2 !== "true"
+    ) {
+      return { permitId, token };
+    }
+    const dispatchProof = jwt.sign(
+      {
+        iat,
+        operationId: claims.operationId,
+        requestHash: claims.requestHash,
+        permitId,
+        tokenHash: createHash("sha256").update(token).digest("hex"),
+      },
+      privateKey,
+      {
+        algorithm: "RS256",
+        issuer: "chalant-auth-safety-ordering",
+        audience: "chat-disclosure-receipt",
+        expiresIn: 30,
+      },
+    );
+    return { permitId, token, dispatchProof };
+  }
+
+  private validDisclosureDispatchEvidence(
+    receipt: Record<string, unknown>,
+  ): boolean {
+    if (receipt.receiptVersion === undefined) {
+      return (
+        receipt.dispatchStartedAt === undefined &&
+        receipt.dispatchProof === undefined &&
+        receipt.permitId === undefined
+      );
+    }
+    if (
+      receipt.receiptVersion !== 2 ||
+      typeof receipt.dispatchProof !== "string" ||
+      typeof receipt.dispatchStartedAt !== "string"
+    )
+      return false;
+    const privateKey = process.env.AUTH_DISCLOSURE_PERMIT_PRIVATE_KEY?.replace(
+      /\\n/g,
+      "\n",
+    );
+    if (!privateKey) return false;
+    try {
+      // Delayed journal reconciliation verifies the original window. This
+      // proof never authorizes a new write or accepts a different audience.
+      const proof = jwt.verify(
+        receipt.dispatchProof,
+        createPublicKey(privateKey),
+        {
+          algorithms: ["RS256"],
+          issuer: "chalant-auth-safety-ordering",
+          audience: "chat-disclosure-receipt",
+          ignoreExpiration: true,
+        },
+      );
+      if (
+        typeof proof === "string" ||
+        typeof proof.iat !== "number" ||
+        typeof proof.exp !== "number"
+      ) {
+        return false;
+      }
+      const startedAt = Date.parse(receipt.dispatchStartedAt);
+      // Chat records initiation with its process clock. The durable journal's
+      // occurredAt uses the database clock, so the timestamps cannot order
+      // those events. The exact terminal journal witness establishes completion.
+      return (
+        proof.operationId === receipt.operationId &&
+        proof.requestHash === receipt.requestHash &&
+        typeof proof.permitId === "string" &&
+        proof.permitId === receipt.permitId &&
+        proof.exp - proof.iat === 30 &&
+        Number.isFinite(startedAt) &&
+        startedAt >= proof.iat * 1000 &&
+        startedAt < proof.exp * 1000
+      );
+    } catch {
+      return false;
+    }
   }
 
   async finalizeDisclosure(
@@ -1045,6 +1142,7 @@ export class SafetyOrderingService implements OnModuleInit {
       typeof receipt !== "object" ||
       Array.isArray(receipt) ||
       !this.sameJson(receipt, submittedReceipt) ||
+      !this.validDisclosureDispatchEvidence(submittedReceipt) ||
       (receipt as Record<string, unknown>).kind !==
         "CHAT_DISCLOSURE_HANDOFF_COMPLETED" ||
       (receipt as Record<string, unknown>).operationId !== operationId ||
@@ -1155,15 +1253,455 @@ export class SafetyOrderingService implements OnModuleInit {
     return this.getOperation(operationId, caller);
   }
 
+  private historyReadKey(
+    caller: SafetyCaller,
+    action: "reserve" | "reserve-identity" | "settle",
+  ) {
+    const scope =
+      action === "reserve-identity"
+        ? "safety:operations:history-identity:reserve"
+        : `safety:operations:history:${action}`;
+    if (
+      caller.id !== "chat-backend-service" ||
+      caller.scope !== scope ||
+      process.env.NODE_ENV !== "test" ||
+      process.env.AUTH_HISTORY_READ_V1_ENABLED !== "true" ||
+      (action === "reserve-identity" &&
+        process.env.AUTH_HISTORY_IDENTITY_V1_ENABLED !== "true")
+    ) {
+      throw new ForbiddenException("Guarded history scope is required");
+    }
+    const run = process.env.AUTH_HISTORY_DISPOSABLE_RUN;
+    const target = new URL(process.env.DATABASE_URL ?? "");
+    if (
+      !run ||
+      !/^\d{8}-[a-f0-9]{10}$/.test(run) ||
+      target.hostname !== "127.0.0.1" ||
+      !target.port ||
+      target.pathname !== `/b2c8_${run.replace("-", "_")}_c6_auth`
+    ) {
+      throw new ForbiddenException(
+        "A run-owned Auth history database is required",
+      );
+    }
+    const key = process.env.AUTH_DISCLOSURE_PERMIT_PRIVATE_KEY?.replace(
+      /\\n/g,
+      "\n",
+    );
+    if (!key || !this.chatMatchJournal || !this.profilePairState) {
+      throw new ServiceUnavailableException("History authority is unavailable");
+    }
+    return {
+      key,
+      journal: this.chatMatchJournal,
+      profile: this.profilePairState,
+    };
+  }
+
+  private historyReadContext(
+    input: HistoryReadReservationDto | HistoryIdentityReservationDto,
+  ) {
+    const requesterSubject = input.requesterSubject.toLowerCase();
+    const rooms = input.rooms.map((room) => ({
+      roomId: room.roomId.toLowerCase(),
+      counterpartSubject: room.counterpartSubject.toLowerCase(),
+      deadlineAt: new Date(room.deadlineAt).toISOString(),
+    }));
+    const roomIds = new Set(rooms.map((room) => room.roomId));
+    const counterparts = [
+      ...new Set(rooms.map((room) => room.counterpartSubject)),
+    ].sort();
+    if (
+      rooms.length < 1 ||
+      rooms.length > 20 ||
+      rooms.length !== roomIds.size ||
+      (input.scope !== "list" && rooms.length !== 1) ||
+      counterparts.includes(requesterSubject)
+    ) {
+      throw new UnprocessableEntityException(
+        "Invalid history resource binding",
+      );
+    }
+    const binding = {
+      operationId: input.operationId.toLowerCase(),
+      requesterSubject,
+      sessionId: input.sessionId.toLowerCase(),
+      scope: input.scope,
+      pageHash: input.pageHash,
+      rooms,
+    };
+    const subjects = [requesterSubject, ...counterparts].sort();
+    const resourceKeys = [
+      ...subjects.map((subject) => `account:${subject}`),
+      ...counterparts.map(
+        (subject) => `pair:${[requesterSubject, subject].sort().join(":")}`,
+      ),
+    ].sort();
+    const bindingHash = createHash("sha256")
+      .update(this.stableJson(binding))
+      .digest("hex");
+    const policy =
+      input.scope === "identity" ? "HISTORY_IDENTITY_V1" : "HISTORY_READ_V1";
+    return {
+      binding,
+      bindingHash,
+      resourceKeys,
+      subjects,
+      counterparts,
+      policy,
+    };
+  }
+
+  reserveHistoryRead(caller: SafetyCaller, input: HistoryReadReservationDto) {
+    return this.reserveOrderedHistory(caller, input, "reserve");
+  }
+
+  reserveHistoryIdentity(
+    caller: SafetyCaller,
+    input: HistoryIdentityReservationDto,
+  ) {
+    return this.reserveOrderedHistory(caller, input, "reserve-identity");
+  }
+
+  private async reserveOrderedHistory(
+    caller: SafetyCaller,
+    input: HistoryReadReservationDto | HistoryIdentityReservationDto,
+    action: "reserve" | "reserve-identity",
+  ) {
+    const { key, profile, journal } = this.historyReadKey(caller, action);
+    const identity = action === "reserve-identity";
+    if (identity !== (input.scope === "identity")) {
+      throw new UnprocessableEntityException(
+        "Invalid history reservation scope",
+      );
+    }
+    const {
+      binding,
+      bindingHash,
+      resourceKeys,
+      subjects,
+      counterparts,
+      policy,
+    } = this.historyReadContext(input);
+    const journalEntry = await journal.verifyHistoryRead(binding.operationId);
+    if (
+      journalEntry.state !== "PENDING" ||
+      journalEntry.bindingHash !== bindingHash
+    ) {
+      throw new ConflictException("Chat lacks the pending exact history read");
+    }
+    const operation = await this.createOperation(
+      caller,
+      {
+        operationId: binding.operationId,
+        type: "HISTORY_READ",
+        subjects,
+        commandHash: bindingHash,
+      },
+      { policy, bindingHash },
+      resourceKeys,
+    );
+    if (operation.state !== "HELD") {
+      throw new ConflictException(
+        "History resources are not held for a fresh grant",
+      );
+    }
+    // The current pair reads are inside the lifetime of the same pair owners
+    // that serialize Profile BLOCK and UNBLOCK, including duplicate rooms.
+    const pairs = await Promise.all(
+      counterparts.map((subject) =>
+        profile.readPairState(binding.requesterSubject, subject),
+      ),
+    );
+    if (pairs.some((pair) => pair.bBlockedA || (identity && pair.aBlockedB))) {
+      throw new ForbiddenException(
+        "History relationship access is unavailable",
+      );
+    }
+    const visibility = identity
+      ? await profile.readHistoryVisibility(
+          binding.requesterSubject,
+          counterparts[0],
+        )
+      : undefined;
+    if (visibility && !visibility.visible) {
+      throw new ForbiddenException(
+        "Historical identity visibility is unavailable",
+      );
+    }
+    const visibilityBinding = visibility
+      ? { visibilityRevision: visibility.visibilityRevision }
+      : {};
+    const claims = await this.prisma.$transaction(async (tx) => {
+      const resources = await this.lockResources(tx, resourceKeys);
+      const locked = await this.lockOperation(tx, binding.operationId);
+      if (
+        locked.state !== "HELD" ||
+        resources.length !== resourceKeys.length ||
+        resources.some(
+          (row) =>
+            row.owner_operation_id !== locked.id ||
+            row.fence_epoch.toString() !==
+              operation.fenceEpochs[row.resource_key],
+        )
+      ) {
+        throw new ConflictException("History resource ownership changed");
+      }
+      const accounts = await tx.user.findMany({
+        where: { id: { in: subjects } },
+        select: {
+          id: true,
+          accountStatus: true,
+          accountStatusVersion: true,
+          isVerified: true,
+        },
+        orderBy: { id: "asc" },
+      });
+      const session = await tx.identitySession.findUnique({
+        where: { id: binding.sessionId },
+        select: { userId: true, revokedAt: true, expiresAt: true },
+      });
+      if (
+        accounts.length !== subjects.length ||
+        accounts.some(
+          (account) =>
+            account.accountStatus !== "ACTIVE" || !account.isVerified,
+        ) ||
+        !session ||
+        session.userId !== binding.requesterSubject ||
+        session.revokedAt !== null
+      ) {
+        throw new ForbiddenException(
+          "History account or session access is unavailable",
+        );
+      }
+      const iat = Math.floor(Date.now() / 1000);
+      const exp = Math.min(
+        iat + 30,
+        Math.floor(session.expiresAt.getTime() / 1000),
+        ...binding.rooms.map((room) =>
+          Math.floor(Date.parse(room.deadlineAt) / 1000),
+        ),
+      );
+      if (exp <= iat)
+        throw new ForbiddenException("History authorization window ended");
+      const sourceRevisions = {
+        accounts: Object.fromEntries(
+          accounts.map((account) => [account.id, account.accountStatusVersion]),
+        ),
+        pairs: pairs.map(({ userB, pairRevision, mappingIdentityHash }) => ({
+          subject: userB,
+          pairRevision,
+          mappingIdentityHash,
+        })),
+        ...visibilityBinding,
+        iat,
+        exp,
+      };
+      await tx.safetyOperation.update({
+        where: { id: locked.id },
+        data: {
+          state: "CHECKED",
+          sourceRevisions: this.jsonValue(sourceRevisions),
+        },
+      });
+      return {
+        policy,
+        ...binding,
+        bindingHash,
+        resourceKeys,
+        fenceEpochs: operation.fenceEpochs,
+        ...visibilityBinding,
+        iat,
+        exp,
+      };
+    }, TRANSACTION_OPTIONS);
+    return {
+      token: jwt.sign(claims, key, {
+        algorithm: "RS256",
+        issuer: "chalant-auth-safety-ordering",
+        audience: identity ? "chat-history-identity" : "chat-history-read",
+        subject: binding.requesterSubject,
+      }),
+    };
+  }
+
+  async settleHistoryRead(caller: SafetyCaller, operationId: string) {
+    const { journal } = this.historyReadKey(caller, "settle");
+    const witness = await journal.verifyHistoryRead(operationId);
+    const aborted = witness.state === "ABORTED_NO_DISPATCH";
+    const receipt = witness.receipt;
+    const identity =
+      isRecord(witness.binding) && witness.binding.scope === "identity";
+    const bindingDto = identity
+      ? plainToInstance(HistoryIdentityReservationDto, witness.binding)
+      : plainToInstance(HistoryReadReservationDto, witness.binding);
+    if (
+      (!aborted && witness.state !== "HANDOFF_COMPLETED") ||
+      !isRecord(receipt) ||
+      !isRecord(witness.binding) ||
+      validateSync(bindingDto, { whitelist: true, forbidNonWhitelisted: true })
+        .length > 0
+    ) {
+      throw new ConflictException(
+        "History terminal journal witness is unavailable",
+      );
+    }
+    const { binding, bindingHash, resourceKeys, subjects, policy } =
+      this.historyReadContext(bindingDto);
+    const identityReceiptKeys = [
+      "operationId",
+      "bindingHash",
+      "transactionId",
+      "kind",
+      ...(!aborted
+        ? [
+            "dispatchStartedAt",
+            "fenceEpochs",
+            "visibilityRevision",
+            "payloadHash",
+            "byteLength",
+          ]
+        : []),
+    ];
+    if (
+      binding.operationId !== operationId ||
+      witness.bindingHash !== bindingHash ||
+      receipt.bindingHash !== bindingHash ||
+      receipt.operationId !== operationId ||
+      receipt.kind !==
+        (aborted ? "NO_PROTECTED_EFFECT" : "CHAT_HISTORY_HANDOFF_COMPLETED") ||
+      typeof receipt.transactionId !== "string" ||
+      !/^\d+$/.test(receipt.transactionId) ||
+      (identity &&
+        !this.sameJson(Object.keys(receipt).sort(), identityReceiptKeys.sort()))
+    ) {
+      throw new ConflictException(
+        "History terminal journal binding is invalid",
+      );
+    }
+    if (aborted) {
+      // A disconnect or timeout may race the original reserve before it
+      // creates its Auth operation. Establish the same exact identity here.
+      await this.createOperation(
+        caller,
+        {
+          operationId,
+          type: "HISTORY_READ",
+          subjects,
+          commandHash: bindingHash,
+        },
+        { policy, bindingHash },
+        resourceKeys,
+      );
+    }
+    await this.prisma.$transaction(async (tx) => {
+      const resources = await this.lockResources(tx, resourceKeys);
+      await this.lockOperation(tx, operationId);
+      const locked = await tx.safetyOperation.findUniqueOrThrow({
+        where: { id: operationId },
+      });
+      const metadata = this.jsonRecord(locked.requestMetadata);
+      if (
+        locked.operationType !== "HISTORY_READ" ||
+        locked.callerServiceId !== caller.id ||
+        metadata.bindingHash !== bindingHash ||
+        metadata.policy !== policy ||
+        !this.sameJson(locked.resourceKeys, resourceKeys)
+      ) {
+        throw new ConflictException("History operation ownership mismatch");
+      }
+      if (locked.state === "FINALIZED") {
+        if (!this.sameJson(locked.chatReceipt, receipt)) {
+          throw new ConflictException("Conflicting terminal history receipt");
+        }
+        return;
+      }
+      if (!["REQUESTED", "HELD", "CHECKED"].includes(locked.state)) {
+        throw new ConflictException(
+          "History reservation is not ready for settlement",
+        );
+      }
+      if (!aborted) {
+        const revisions = isRecord(locked.sourceRevisions)
+          ? locked.sourceRevisions
+          : {};
+        const startedAt =
+          typeof receipt.dispatchStartedAt === "string"
+            ? Date.parse(receipt.dispatchStartedAt)
+            : Number.NaN;
+        if (
+          locked.state !== "CHECKED" ||
+          !this.sameJson(receipt.fenceEpochs, locked.fenceEpochs) ||
+          resources.length !== resourceKeys.length ||
+          resources.some(
+            (row) =>
+              row.owner_operation_id !== operationId ||
+              row.fence_epoch.toString() !==
+                this.jsonRecord(locked.fenceEpochs)[row.resource_key],
+          ) ||
+          typeof revisions.iat !== "number" ||
+          typeof revisions.exp !== "number" ||
+          (identity &&
+            (typeof receipt.visibilityRevision !== "string" ||
+              !/^[a-f0-9]{64}$/.test(receipt.visibilityRevision) ||
+              receipt.visibilityRevision !== revisions.visibilityRevision)) ||
+          !Number.isFinite(startedAt) ||
+          startedAt < revisions.iat * 1000 ||
+          startedAt >= revisions.exp * 1000 ||
+          typeof receipt.payloadHash !== "string" ||
+          !/^[a-f0-9]{64}$/.test(receipt.payloadHash) ||
+          !Number.isSafeInteger(receipt.byteLength) ||
+          Number(receipt.byteLength) < 1
+        ) {
+          throw new ConflictException(
+            "History handoff receipt does not match its grant",
+          );
+        }
+      }
+      await tx.safetyOperationWaiter.deleteMany({ where: { operationId } });
+      const deniedBeforeHold = locked.state === "REQUESTED";
+      await tx.safetyOperation.update({
+        where: { id: operationId },
+        data: {
+          state: deniedBeforeHold
+            ? "DENIED"
+            : aborted
+              ? "CHAT_ABORTED"
+              : "CHAT_COMMITTED",
+          chatReceipt: this.jsonValue(receipt),
+          ...(deniedBeforeHold
+            ? {
+                failureCode: "ABORTED_NO_EFFECT",
+                sourceReceipt: this.jsonValue(receipt),
+              }
+            : {}),
+        },
+      });
+      await tx.safetyOperation.update({
+        where: { id: operationId },
+        data: { state: "FINALIZED" },
+      });
+      if (locked.state !== "REQUESTED") {
+        await this.releaseOwnedResources(tx, operationId, resourceKeys);
+      }
+    }, TRANSACTION_OPTIONS);
+    await this.advanceWaiters(resourceKeys);
+    return { operationId, state: "FINALIZED" };
+  }
+
   private async createOperation(
     caller: SafetyCaller,
-    input: CreateSafetyOperationDto,
+    input: Omit<CreateSafetyOperationDto, "type"> & {
+      type: SafetyOperationType;
+    },
     requestMetadata?: Record<string, unknown>,
+    exactResourceKeys?: string[],
   ) {
-    const type = input.type as SafetyOperationType;
+    const type = input.type;
 
     const subjects = this.canonicalSubjects(type, input.subjects);
-    const resourceKeys = this.resourceKeys(type, subjects);
+    const resourceKeys = exactResourceKeys ?? this.resourceKeys(type, subjects);
     const requestHash = this.requestHash(
       caller.id,
       type,
@@ -1496,6 +2034,7 @@ export class SafetyOrderingService implements OnModuleInit {
 
   async finalize(caller: SafetyCaller, receipt: SafetyReceiptDto) {
     const operation = await this.requireOperation(receipt.operationId);
+    this.assertNotHistoryRead(operation.operationType);
     if (operation.operationType === "MATCH") {
       throw new ConflictException(
         "MATCH finalization requires an independently verified committed Chat journal receipt",
@@ -2064,6 +2603,7 @@ export class SafetyOrderingService implements OnModuleInit {
     failureCode: string,
   ) {
     const operation = await this.requireOperation(receipt.operationId);
+    this.assertNotHistoryRead(operation.operationType);
     if (operation.operationType === "MATCH") {
       throw new ConflictException(
         "MATCH denial must come from an authoritative source check or Chat journal evidence",
@@ -2142,6 +2682,7 @@ export class SafetyOrderingService implements OnModuleInit {
 
   async abort(caller: SafetyCaller, receipt: SafetyReceiptDto) {
     const operation = await this.requireOperation(receipt.operationId);
+    this.assertNotHistoryRead(operation.operationType);
     if (operation.operationType === "MATCH") {
       throw new ConflictException(
         "MATCH abort requires a durable Chat no-effect tombstone",
@@ -2336,6 +2877,7 @@ export class SafetyOrderingService implements OnModuleInit {
       );
     }
     const operation = await this.requireOperation(operationId);
+    this.assertNotHistoryRead(operation.operationType);
     await this.prisma.$transaction(async (tx) => {
       await this.lockResources(tx, operation.resourceKeys);
       const locked = await this.lockOperation(tx, operationId);
@@ -2967,12 +3509,24 @@ export class SafetyOrderingService implements OnModuleInit {
     return JSON.stringify(value);
   }
 
+  private assertNotHistoryRead(type: SafetyOperationType) {
+    if (type === "HISTORY_READ") {
+      throw new ConflictException(
+        "HISTORY_READ must use its exact terminal journal",
+      );
+    }
+  }
+
   private canonicalSubjects(
     type: SafetyOperationType,
     input: string[],
   ): string[] {
     const expectedCount = type === "ACCOUNT_MUTATION" ? 1 : 2;
-    if (input.length !== expectedCount)
+    if (
+      type === "HISTORY_READ"
+        ? input.length < 2 || input.length > 21
+        : input.length !== expectedCount
+    )
       throw new UnprocessableEntityException(
         "Invalid subject count for operation type",
       );

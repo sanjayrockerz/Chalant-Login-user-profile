@@ -17,6 +17,13 @@ export interface AuthoritativeProfilePairState {
   mappingIdentityHash: string;
 }
 
+interface AuthoritativeHistoryVisibility {
+  userA: string;
+  userB: string;
+  visible: boolean;
+  visibilityRevision: string;
+}
+
 @Injectable()
 export class ProfilePairStateClient {
   constructor(
@@ -28,6 +35,62 @@ export class ProfilePairStateClient {
     subjectA: string,
     subjectB: string,
   ): Promise<AuthoritativeProfilePairState> {
+    const { state, userA, userB } = await this.readScopedPair(
+      subjectA,
+      subjectB,
+      "pair-state",
+      "blocks:state:read",
+    );
+    if (
+      state.userA !== userA ||
+      state.userB !== userB ||
+      typeof state.aBlockedB !== "boolean" ||
+      typeof state.bBlockedA !== "boolean" ||
+      typeof state.pairRevision !== "string" ||
+      !/^\d+$/.test(state.pairRevision) ||
+      state.readConsistency !== "PRIMARY" ||
+      typeof state.mappingIdentityHash !== "string" ||
+      !/^[a-f0-9]{64}$/i.test(state.mappingIdentityHash)
+    ) {
+      throw new ServiceUnavailableException(
+        "Authoritative Profile pair-state or identity mapping is incomplete",
+      );
+    }
+    return state as unknown as AuthoritativeProfilePairState;
+  }
+
+  async readHistoryVisibility(
+    viewerSubject: string,
+    targetSubject: string,
+  ): Promise<AuthoritativeHistoryVisibility> {
+    const { state, userA, userB } = await this.readScopedPair(
+      viewerSubject,
+      targetSubject,
+      "history-visibility",
+      "profiles:history-visibility:read",
+    );
+    const { visible, visibilityRevision } = state;
+    if (
+      Object.keys(state).length !== 4 ||
+      state.userA !== userA ||
+      state.userB !== userB ||
+      typeof visible !== "boolean" ||
+      typeof visibilityRevision !== "string" ||
+      !/^[a-f0-9]{64}$/.test(visibilityRevision)
+    ) {
+      throw new ServiceUnavailableException(
+        "Authoritative Profile history-visibility response is invalid",
+      );
+    }
+    return { userA, userB, visible, visibilityRevision };
+  }
+
+  private async readScopedPair(
+    subjectA: string,
+    subjectB: string,
+    endpoint: "pair-state" | "history-visibility",
+    scope: "blocks:state:read" | "profiles:history-visibility:read",
+  ) {
     const userA = subjectA.toLowerCase();
     const userB = subjectB.toLowerCase();
     const baseUrl = this.config.get("PROFILE_PAIR_STATE_URL")?.trim();
@@ -37,17 +100,17 @@ export class ProfilePairStateClient {
       .trim();
     if (!baseUrl || !privateKey || userA === userB) {
       throw new ServiceUnavailableException(
-        "Authoritative Profile pair-state access is not configured",
+        `Authoritative Profile ${endpoint} access is not configured`,
       );
     }
 
-    const url = new URL("/api/v1/internal/v1/blocks/pair-state", baseUrl);
+    const url = new URL(`/api/v1/internal/v1/blocks/${endpoint}`, baseUrl);
     url.searchParams.set("userA", userA);
     url.searchParams.set("userB", userB);
     const token = jwt.sign(
       {
         act: userA,
-        scope: ["blocks:state:read"],
+        scope: [scope],
       },
       privateKey,
       {
@@ -69,12 +132,12 @@ export class ProfilePairStateClient {
       });
     } catch {
       throw new ServiceUnavailableException(
-        "Authoritative Profile pair-state read failed",
+        `Authoritative Profile ${endpoint} read failed`,
       );
     }
     if (!response.ok) {
       throw new ServiceUnavailableException(
-        `Authoritative Profile pair-state returned HTTP ${response.status}`,
+        `Authoritative Profile ${endpoint} returned HTTP ${response.status}`,
       );
     }
 
@@ -83,30 +146,14 @@ export class ProfilePairStateClient {
       value = await response.json();
     } catch {
       throw new ServiceUnavailableException(
-        "Authoritative Profile pair-state response is invalid",
+        `Authoritative Profile ${endpoint} response is invalid`,
       );
     }
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw new ServiceUnavailableException(
-        "Authoritative Profile pair-state response is invalid",
+        `Authoritative Profile ${endpoint} response is invalid`,
       );
     }
-    const state = value as Record<string, unknown>;
-    if (
-      state.userA !== userA ||
-      state.userB !== userB ||
-      typeof state.aBlockedB !== "boolean" ||
-      typeof state.bBlockedA !== "boolean" ||
-      typeof state.pairRevision !== "string" ||
-      !/^\d+$/.test(state.pairRevision) ||
-      state.readConsistency !== "PRIMARY" ||
-      typeof state.mappingIdentityHash !== "string" ||
-      !/^[a-f0-9]{64}$/i.test(state.mappingIdentityHash)
-    ) {
-      throw new ServiceUnavailableException(
-        "Authoritative Profile pair-state or identity mapping is incomplete",
-      );
-    }
-    return state as unknown as AuthoritativeProfilePairState;
+    return { userA, userB, state: value as Record<string, unknown> };
   }
 }

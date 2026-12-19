@@ -94,4 +94,57 @@ describe("ProfilePairStateClient", () => {
 
     await expect(client.readPairState(subjectA, subjectB)).rejects.toThrow();
   });
+
+  it("uses the scoped history-visibility route and rejects any projection in its reply", async () => {
+    const visibility = {
+      userA: subjectA,
+      userB: subjectB,
+      visible: true,
+      visibilityRevision: "a".repeat(64),
+    };
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve(visibility),
+    });
+    const client = new ProfilePairStateClient(
+      {
+        get: (key: string) =>
+          ({
+            PROFILE_PAIR_STATE_URL: "http://127.0.0.1:3100",
+            PROFILE_PAIR_STATE_JWT_PRIVATE_KEY: privateKey,
+          })[key],
+      } as ConfigService,
+      fetchMock as never,
+    );
+    await expect(
+      client.readHistoryVisibility(subjectA, subjectB),
+    ).resolves.toStrictEqual(visibility);
+    const [url, request] = fetchMock.mock.calls[0] as [URL, RequestInit];
+    expect(url.pathname).toBe("/api/v1/internal/v1/blocks/history-visibility");
+    expect([...url.searchParams]).toEqual([
+      ["userA", subjectA],
+      ["userB", subjectB],
+    ]);
+    const token = (
+      request.headers as Record<string, string>
+    ).authorization.replace(/^Bearer /, "");
+    expect(
+      jwt.verify(token, publicKey, {
+        algorithms: ["RS256"],
+        issuer: "chalant-service-auth",
+        audience: "user-profile-social",
+      }),
+    ).toMatchObject({
+      sub: "auth-safety-ordering",
+      act: subjectA,
+      scope: ["profiles:history-visibility:read"],
+    });
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({ ...visibility, displayName: "synthetic" }),
+    });
+    await expect(
+      client.readHistoryVisibility(subjectA, subjectB),
+    ).rejects.toThrow("history-visibility response is invalid");
+  });
 });
