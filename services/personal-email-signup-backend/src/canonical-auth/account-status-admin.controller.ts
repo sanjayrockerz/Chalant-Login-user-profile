@@ -27,7 +27,7 @@ export class AccountStatusAdminController {
   changeStatus(
     @Param("userId", new ParseUUIDPipe()) userId: string,
     @Headers("idempotency-key") operationId: string | undefined,
-    @Body() body: { status?: unknown },
+    @Body() body: { status?: unknown; clear?: unknown },
     @Req() request: RequestWithPrincipal,
   ) {
     if (
@@ -42,6 +42,9 @@ export class AccountStatusAdminController {
       !body ||
       typeof body !== "object" ||
       Array.isArray(body) ||
+      (body.clear !== undefined &&
+        (body.status !== "ACTIVE" ||
+          (body.clear !== "SUSPENDED" && body.clear !== "DISABLED"))) ||
       !Object.values(UserAccountStatus).includes(
         body.status as UserAccountStatus,
       )
@@ -59,6 +62,7 @@ export class AccountStatusAdminController {
       targetId: userId,
       actorId: request.user.subject,
       accountStatus: body.status as UserAccountStatus,
+      clear: body.clear as "SUSPENDED" | "DISABLED" | undefined,
     });
   }
 }

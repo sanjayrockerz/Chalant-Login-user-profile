@@ -1,3 +1,5 @@
+import { withDeletionOwner } from "./deletion-owner";
+import { enabled } from "./lifecycle-transport";
 import {
   BadRequestException,
   ConflictException,
@@ -127,29 +129,7 @@ export class AccountDeletionService {
       return { operationId: canonicalOperationId, state: "PENDING" };
     }
 
-    // One request per subject owns the bounded downstream fence workflow at a
-    // time, including across Auth instances. This transaction-scoped advisory
-    // lock is only a work coalescer: the durable SOC account resource remains
-    // held until the existing source receipt/tombstone transaction commits.
-    // If the process dies, PostgreSQL releases the advisory lock and a retry
-    // recovers from the same durable SOC operation and source receipts.
-    return this.prisma.$transaction(async (lockTx) => {
-      const lockRows = await lockTx.$queryRaw<Array<{ acquired: boolean }>>`
-      SELECT pg_try_advisory_xact_lock(
-        hashtextextended(${`auth-account-deletion:${canonicalSubject}`}, 684202611)
-      ) AS acquired
-    `;
-      if (!lockRows[0]?.acquired) {
-        return { operationId: canonicalOperationId, state: "PENDING" as const };
-      }
-
-      // Do not wait for another pool connection while holding the subject lock.
-      const currentUser = await lockTx.user.findUnique({
-        where: { id: canonicalSubject },
-        select: { accountStatusVersion: true },
-      });
-      if (!currentUser) throw new NotFoundException("Account not found");
-      const lifecycleRevision = String(currentUser.accountStatusVersion + 1);
+    const prepare = async (lifecycleRevision: string) => {
       const fenceReceipts = await Promise.all([
         this.fences.prepareProfile(
           canonicalSubject,
@@ -284,6 +264,43 @@ export class AccountDeletionService {
         state: "CLEANUP_IN_PROGRESS";
         lifecycleRevision: string;
       };
+    };
+    if (enabled()) {
+      const owned = await withDeletionOwner(canonicalSubject, async () => {
+        const user = await this.prisma.user.findUnique({
+          where: { id: canonicalSubject },
+          select: { accountStatusVersion: true },
+        });
+        if (!user) throw new NotFoundException("Account not found");
+        return prepare(String(user.accountStatusVersion + 1));
+      });
+      return owned ?? { operationId: canonicalOperationId, state: "PENDING" };
+    }
+
+    // One request per subject owns the bounded downstream fence workflow at a
+    // time, including across Auth instances. This transaction-scoped advisory
+    // lock is only a work coalescer: the durable SOC account resource remains
+    // held until the existing source receipt/tombstone transaction commits.
+    // If the process dies, PostgreSQL releases the advisory lock and a retry
+    // recovers from the same durable SOC operation and source receipts.
+    return this.prisma.$transaction(async (lockTx) => {
+      const lockRows = await lockTx.$queryRaw<Array<{ acquired: boolean }>>`
+      SELECT pg_try_advisory_xact_lock(
+        hashtextextended(${`auth-account-deletion:${canonicalSubject}`}, 684202611)
+      ) AS acquired
+    `;
+      if (!lockRows[0]?.acquired) {
+        return { operationId: canonicalOperationId, state: "PENDING" as const };
+      }
+
+      // Do not wait for another pool connection while holding the subject lock.
+      const currentUser = await lockTx.user.findUnique({
+        where: { id: canonicalSubject },
+        select: { accountStatusVersion: true },
+      });
+      if (!currentUser) throw new NotFoundException("Account not found");
+      const lifecycleRevision = String(currentUser.accountStatusVersion + 1);
+      return prepare(lifecycleRevision);
     });
   }
 

@@ -1,4 +1,5 @@
 import {
+  ConflictException,
   Controller,
   Delete,
   Headers,
@@ -9,16 +10,12 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { AccountDeletionGuard } from "./account-deletion.guard";
-import { CanonicalAuthService } from "./canonical-auth.service";
 import { AccountDeletionService } from "./account-deletion.service";
 import { RequestWithPrincipal } from "./canonical-auth.types";
 
 @Controller("auth")
 export class AccountDeletionController {
-  constructor(
-    private readonly auth: CanonicalAuthService,
-    private readonly deletion: AccountDeletionService,
-  ) {}
+  constructor(private readonly deletion: AccountDeletionService) {}
 
   @Delete("me")
   @UseGuards(AccountDeletionGuard)
@@ -35,13 +32,8 @@ export class AccountDeletionController {
     }
     if (!request.user || !request.sessionId)
       throw new UnauthorizedException("Authentication required");
-    await this.auth.requireRecentSession(
-      request.user.subject,
-      request.sessionId,
-    );
-    return this.deletion.requestDeletion(
-      request.user.subject,
-      operationId ?? "",
-    );
+    // New voluntary requests must use restricted account management. Keeping
+    // this closed even when v3 is off prevents a fallback to early prepare.
+    throw new ConflictException("Use scheduled account deletion");
   }
 }

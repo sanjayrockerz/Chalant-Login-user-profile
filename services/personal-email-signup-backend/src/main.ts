@@ -1,3 +1,4 @@
+import { enabled } from "./canonical-auth/lifecycle-transport";
 import type { Express } from "express";
 import { Logger } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
@@ -60,6 +61,7 @@ async function bootstrap(): Promise<void> {
     allowedHeaders: [
       "Content-Type",
       "Authorization",
+      ...(enabled() ? ["Idempotency-Key"] : []),
       "X-Correlation-Id",
       "X-Device-Id",
       "X-Tenant-Id",
@@ -68,7 +70,12 @@ async function bootstrap(): Promise<void> {
   });
 
   const port = config.get("PORT");
-  await app.listen(port);
+  if (
+    enabled() ||
+    (process.env.NODE_ENV === "test" && process.env.HOST === "127.0.0.1")
+  )
+    await app.listen(port, "127.0.0.1");
+  else await app.listen(port);
   logger.log(`Application listening on port ${port}`);
 }
 

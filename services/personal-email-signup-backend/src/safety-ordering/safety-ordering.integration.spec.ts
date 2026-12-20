@@ -395,7 +395,9 @@ describeDatabase("Safety Ordering Coordinator PostgreSQL acceptance", () => {
           subjects: [a, b],
         },
       ),
-    ).rejects.toThrow(/not active/i);
+    ).rejects.toThrow(
+      "Matching and disclosure permits require their dedicated source-check contracts",
+    );
 
     const internal = service as unknown as {
       tryGrant: (id: string) => Promise<void>;
@@ -425,19 +427,28 @@ describeDatabase("Safety Ordering Coordinator PostgreSQL acceptance", () => {
     });
     expect(owned).toHaveLength(3);
 
-    await service.abort(
-      { ...profile, id: "chat-backend-service" },
-      {
-        receiptId: `abort-${matchId}`,
-        operationId: matchId,
-        resourceKeys: keys,
-        kind: "NO_PROTECTED_EFFECT",
-        payloadHash: createHash("sha256")
-          .update(`abort-${matchId}`)
-          .digest("hex"),
-        committedAt: new Date().toISOString(),
-      },
+    await expect(
+      service.abort(
+        { ...profile, id: "chat-backend-service" },
+        {
+          receiptId: `abort-${matchId}`,
+          operationId: matchId,
+          resourceKeys: keys,
+          kind: "NO_PROTECTED_EFFECT",
+          payloadHash: createHash("sha256")
+            .update(`abort-${matchId}`)
+            .digest("hex"),
+          committedAt: new Date().toISOString(),
+        },
+      ),
+    ).rejects.toThrow(
+      "MATCH abort requires a durable Chat no-effect tombstone",
     );
+    expect(
+      await prisma.safetyResource.count({
+        where: { ownerOperationId: matchId },
+      }),
+    ).toBe(3);
   });
 
   it("keeps an unresolved hold after a delay and releases only on source proof", async () => {

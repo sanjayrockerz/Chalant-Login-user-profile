@@ -36,6 +36,8 @@ import {
   persistSessionRevokedEvent,
 } from "./auth-lifecycle-event";
 
+import { enabled } from "./lifecycle-transport";
+
 const ACCESS_TOKEN_TYPE = "canonical-access";
 const ISSUER = "r3-canonical-identity";
 const AUDIENCE = "r3-api";
@@ -102,6 +104,7 @@ export class CanonicalAuthService {
     targetId: string;
     actorId: string;
     accountStatus: UserAccountStatus;
+    clear?: "SUSPENDED" | "DISABLED";
   }): Promise<{
     authUserId: string;
     accountStatus: UserAccountStatus;
@@ -125,6 +128,7 @@ export class CanonicalAuthService {
           input.targetId.toLowerCase(),
           input.actorId.toLowerCase(),
           input.accountStatus,
+          ...(input.clear ? [input.clear] : []),
         ]),
       )
       .digest("hex");
@@ -139,7 +143,37 @@ export class CanonicalAuthService {
           select: { id: true, accountStatus: true, accountStatusVersion: true },
         });
         if (!current) throw new NotFoundException("Account not found");
-        if (current.accountStatus === input.accountStatus) {
+        let effective = input.accountStatus;
+        let remove = false;
+        if (input.clear || (enabled() && effective === "ACTIVE")) {
+          const [account] = await transaction.$queryRaw<
+            Array<{ suspended: boolean; disabled: boolean }>
+          >`
+            SELECT (event->>'suspended')::boolean suspended,(event->>'disabled')::boolean disabled
+              FROM public.auth_lifecycle_current WHERE subject=${current.id}::uuid`;
+          if (!account)
+            throw new ServiceUnavailableException(
+              "Missing restriction history",
+            );
+          // With both restrictions, a legacy ACTIVE command cannot identify
+          // which authority to release. Record a safe no-op in the SOC receipt.
+          if (!input.clear && account.suspended && account.disabled)
+            effective = current.accountStatus;
+          if (input.clear) {
+            remove =
+              input.clear === "DISABLED" ? account.disabled : account.suspended;
+            effective = !remove
+              ? current.accountStatus
+              : input.clear === "SUSPENDED" && account.disabled
+                ? UserAccountStatus.DISABLED
+                : input.clear === "DISABLED" && account.suspended
+                  ? UserAccountStatus.SUSPENDED
+                  : UserAccountStatus.ACTIVE;
+            if (remove)
+              await transaction.$executeRaw`SELECT set_config('app.lifecycle_clear',${input.clear},true)`;
+          }
+        }
+        if (!remove && current.accountStatus === effective) {
           return {
             authUserId: current.id,
             accountStatus: current.accountStatus,
@@ -155,7 +189,7 @@ export class CanonicalAuthService {
             accountStatusVersion: current.accountStatusVersion,
           },
           data: {
-            accountStatus: input.accountStatus,
+            accountStatus: effective,
             accountStatusVersion: { increment: 1 },
           },
         });
@@ -168,7 +202,7 @@ export class CanonicalAuthService {
             targetUserId: current.id,
             actorUserId: input.actorId,
             fromStatus: current.accountStatus,
-            toStatus: input.accountStatus,
+            toStatus: effective,
             version,
           },
         });
@@ -178,7 +212,7 @@ export class CanonicalAuthService {
             aggregateId: current.id,
             payload: {
               authUserId: current.id,
-              accountStatus: input.accountStatus,
+              accountStatus: effective,
               version,
             },
           },
@@ -186,14 +220,14 @@ export class CanonicalAuthService {
         await persistAccountStatusChangedEvent(
           transaction,
           current.id,
-          input.accountStatus,
+          effective,
           version,
           new Date(),
         );
 
         return {
           authUserId: current.id,
-          accountStatus: input.accountStatus,
+          accountStatus: effective,
           version,
           changed: true,
         };
@@ -250,7 +284,16 @@ export class CanonicalAuthService {
         user.id,
         this.config.get("EMAIL_VERIFICATION_TOKEN_TTL_SECONDS"),
       );
-      if (this.config.get("EMAIL_DELIVERY_ENABLED")) {
+      if (enabled()) {
+        await this.redis
+          .getClient()
+          .set(
+            "auth:local:verification:" + user.id,
+            verificationToken,
+            "EX",
+            this.config.get("EMAIL_VERIFICATION_TOKEN_TTL_SECONDS"),
+          );
+      } else if (this.config.get("EMAIL_DELIVERY_ENABLED")) {
         await this.email.sendVerificationEmail(email, verificationToken);
       }
 
@@ -263,6 +306,34 @@ export class CanonicalAuthService {
         throw new ConflictException("Account identity already exists");
       throw error;
     }
+  }
+
+  /** Verify the primary factor without issuing ordinary credentials or
+   * changing lifecycle state. Provider-only accounts have no approved local factor. */
+  async verifyManagementCredentials(email: string, password: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { email: this.requireEmail(email) },
+      select: {
+        id: true,
+        email: true,
+        isVerified: true,
+        passwordCredential: { select: { passwordHash: true } },
+      },
+    });
+    const stored = user?.passwordCredential?.passwordHash;
+    // Missing accounts still incur a bcrypt cost-12 verification.
+    const verified = await this.verifyPassword(
+      password.trim(),
+      stored ?? "$2a$12$JXLKo9asKjR2mVzUiGQRbOzDaJZvwBIre5NmARZUTQKC1N7lt1IJO",
+    );
+    if (!stored || !user?.isVerified || !verified)
+      throw new UnauthorizedException("Invalid credentials");
+    return {
+      subject: user.id,
+      credential: createHash("sha256")
+        .update(user.email + ":" + stored)
+        .digest("hex"),
+    };
   }
 
   async login(input: PasswordLoginInput): Promise<AuthenticatedResponse> {
@@ -294,7 +365,10 @@ export class CanonicalAuthService {
     }
 
     const principal = this.toPrincipal(user);
-    const tokens = await this.issueSession(principal);
+    const tokens = await this.issueSession(
+      principal,
+      user.passwordCredential?.passwordHash ?? user.password,
+    );
     return { ...tokens, user: principal };
   }
 
@@ -353,21 +427,24 @@ export class CanonicalAuthService {
       "refresh-session",
       `${session.id}:${tokenHash}`,
       async (transaction) => {
+        const [eligible] = await transaction.$queryRaw<Array<{ id: string }>>`
+          SELECT subject::text AS id FROM public.auth_lifecycle_current
+          WHERE subject=${session.userId}::uuid AND eligible`;
+        if (!eligible) return null;
         const consumed = await transaction.identitySession.updateMany({
           where: {
             id: session.id,
             userId: session.userId,
             sessionHash: tokenHash,
             revokedAt: null,
-            expiresAt: { gt: now },
+            expiresAt: { gt: new Date() },
           },
           data: {
             sessionHash: successor.session.sessionHash,
             expiresAt: successor.session.expiresAt,
           },
         });
-        if (consumed.count !== 1)
-          throw new UnauthorizedException("Refresh token replay detected");
+        if (consumed.count !== 1) return null;
         const user = await transaction.user.findUnique({
           where: { id: session.userId },
           select: this.userSelect,
@@ -381,10 +458,14 @@ export class CanonicalAuthService {
             "Account is not eligible for authentication",
           );
         }
-        return user;
+        return { user, successorHash: successor.session.sessionHash };
       },
     );
-    const principal = this.toPrincipal(rotated);
+    // Two requests can both observe the old refresh secret. The losing
+    // caller can replay the winning SOC receipt but never its raw successor.
+    if (!rotated || rotated.successorHash !== successor.session.sessionHash)
+      throw new UnauthorizedException("Invalid refresh token");
+    const principal = this.toPrincipal(rotated.user);
     return { ...successor.tokens, user: principal };
   }
 
@@ -483,7 +564,7 @@ export class CanonicalAuthService {
         throw new UnauthorizedException("Invalid access token");
       }
       return {
-        principal: await this.getPrincipal(subject),
+        principal: await this.getPrincipal(subject, payload.sid),
         sessionId: payload.sid,
         accessTokenExpiresAt: payload.exp,
       };
@@ -524,7 +605,7 @@ export class CanonicalAuthService {
       throw new UnauthorizedException("Canonical session is not active");
     }
     // getPrincipal rechecks the Auth-owned account and verification status.
-    await this.getPrincipal(subject);
+    await this.getPrincipal(subject, sessionId);
     const secret = this.config.get("JWT_SECRET");
     if (!secret) {
       throw new ServiceUnavailableException(
@@ -607,7 +688,7 @@ export class CanonicalAuthService {
       ) {
         throw new UnauthorizedException("Invalid Chat access token");
       }
-      const principal = await this.getPrincipal(subject);
+      const principal = await this.getPrincipal(subject, payload.sid);
       return {
         principal,
         sessionId: payload.sid,
@@ -763,7 +844,7 @@ export class CanonicalAuthService {
       where: { userId: id, provider },
       select: { id: true },
     });
-    if (!identity) throw new BadRequestException("Provider is not linked");
+    if (!identity) throw new ConflictException("Provider is not linked");
 
     await this.runAccountSafetyMutation(
       id,
@@ -849,18 +930,28 @@ export class CanonicalAuthService {
     );
   }
 
-  async getPrincipal(userId: string): Promise<CanonicalPrincipal> {
-    await this.assertSubjectNotDeletionRestricted(userId);
+  async getPrincipal(
+    userId: string,
+    sessionId?: string,
+  ): Promise<CanonicalPrincipal> {
     const user = await this.prisma.user.findUnique({
       where: { id: toCanonicalUserId(userId) },
       select: this.userSelect,
     });
-    if (!user || user.accountStatus !== UserAccountStatus.ACTIVE)
+    if (
+      !user ||
+      !user.isVerified ||
+      user.accountStatus !== UserAccountStatus.ACTIVE
+    )
       throw new UnauthorizedException("Account is not active");
+    await this.assertSubjectNotDeletionRestricted(userId, sessionId);
     return this.toPrincipal(user);
   }
 
-  async issueSession(principal: CanonicalPrincipal): Promise<SessionTokens> {
+  async issueSession(
+    principal: CanonicalPrincipal,
+    verifiedPasswordHash?: string,
+  ): Promise<SessionTokens> {
     const prepared = this.prepareSession(principal.subject);
     const writer = this.safetyPrisma;
     if (!writer)
@@ -887,21 +978,19 @@ export class CanonicalAuthService {
       const deletionPending = await transaction.$queryRaw<
         Array<{ restricted: boolean }>
       >`
-        SELECT EXISTS (
-          SELECT 1 FROM safety_operations
-           WHERE subjects @> ARRAY[${principal.subject}::uuid]
-             AND request_metadata->>'purpose' = 'ACCOUNT_DELETION_V1'
-             AND state IN ('REQUESTED', 'HELD', 'RECOVERY_REQUIRED')
+        SELECT NOT EXISTS (SELECT 1 FROM public.auth_lifecycle_current WHERE subject=${principal.subject}::uuid AND eligible)
+          OR EXISTS (
+          SELECT 1 FROM public."User" u LEFT JOIN password_credentials p ON p.user_id=u.id
+            WHERE u.id=${principal.subject}::uuid AND ${verifiedPasswordHash ?? null}::text IS NOT NULL
+              AND coalesce(p.password_hash,u.password) IS DISTINCT FROM ${verifiedPasswordHash ?? null}::text
         ) AS restricted
       `;
       const tombstone = await transaction.accountDeletionTombstone.findUnique({
         where: { authSubject: principal.subject },
         select: { authSubject: true },
       });
-      if (deletionPending[0]?.restricted || tombstone) {
-        throw new UnauthorizedException(
-          "Account is restricted by irreversible deletion",
-        );
+      if (deletionPending[0]?.restricted !== false || tombstone) {
+        throw new UnauthorizedException("Invalid credentials");
       }
       await transaction.identitySession.create({
         data: prepared.session,
@@ -1051,6 +1140,7 @@ export class CanonicalAuthService {
 
   private async assertSubjectNotDeletionRestricted(
     subjectId: string,
+    sessionId?: string,
   ): Promise<void> {
     const subject = toCanonicalUserId(subjectId);
     const tombstone = await this.prisma.accountDeletionTombstone.findUnique({
@@ -1059,7 +1149,13 @@ export class CanonicalAuthService {
     });
     if (tombstone) throw new UnauthorizedException("Invalid credentials");
     const pending = await this.prisma.$queryRaw<Array<{ restricted: boolean }>>`
-      SELECT EXISTS (
+      SELECT NOT EXISTS (SELECT 1 FROM public.auth_lifecycle_current WHERE subject=${subject}::uuid
+                         AND event->>'state'='ACTIVE')
+        OR (${sessionId ?? null}::text IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM public.identity_sessions i JOIN public.auth_lifecycle_current c ON c.subject=i.user_id
+          WHERE i.user_id=${subject}::uuid AND i.id::text=${sessionId ?? null}::text AND c.eligible
+            AND i.revoked_at IS NULL AND i.expires_at>(clock_timestamp() AT TIME ZONE 'UTC')))
+        OR EXISTS (
         SELECT 1
           FROM safety_operations
          WHERE subjects @> ARRAY[${subject}::uuid]
@@ -1067,7 +1163,7 @@ export class CanonicalAuthService {
            AND state IN ('REQUESTED', 'HELD', 'RECOVERY_REQUIRED')
       ) AS restricted
     `;
-    if (pending[0]?.restricted) {
+    if (pending[0]?.restricted !== false) {
       throw new UnauthorizedException("Invalid credentials");
     }
   }

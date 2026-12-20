@@ -31,7 +31,12 @@ const GENERIC_RESPONSE =
   "If the account is eligible, recovery instructions will be sent.";
 const RECOVERY_CLAIM_TTL_SECONDS = 120;
 
-function tokenHash(token: string): string {
+/** A purpose-specific verifier stores only the digest of this email secret. */
+export function newRecoverySecret(): string {
+  return randomBytes(32).toString("base64url");
+}
+
+export function tokenHash(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
@@ -79,15 +84,20 @@ export class CanonicalRecoveryService {
     ) {
       return { message: GENERIC_RESPONSE };
     }
-    if (!(await this.isDeletionUnrestricted(user.id))) {
+    const revision = await this.recoveryRevision(user.id);
+    if (revision === null) {
       return { message: GENERIC_RESPONSE };
     }
 
-    const rawToken = randomBytes(32).toString("base64url");
+    const rawToken = newRecoverySecret();
     const key = this.keyFor(rawToken);
     await this.redis.set(
       key,
-      { purpose: RECOVERY_PURPOSE, userId: user.id },
+      {
+        purpose: RECOVERY_PURPOSE,
+        userId: user.id,
+        ...(revision === "1" ? {} : { revision }),
+      },
       this.config.get("RECOVERY_TOKEN_TTL_SECONDS"),
     );
 
@@ -136,9 +146,13 @@ export class CanonicalRecoveryService {
 
     let committed = false;
     try {
-      let record: { purpose: string; userId: string } | null;
+      let record: { purpose: string; userId: string; revision?: string } | null;
       try {
-        record = await this.redis.get<{ purpose: string; userId: string }>(key);
+        record = await this.redis.get<{
+          purpose: string;
+          userId: string;
+          revision?: string;
+        }>(key);
       } catch {
         throw new ServiceUnavailableException(
           "Recovery credential storage is unavailable",
@@ -167,7 +181,7 @@ export class CanonicalRecoveryService {
       ) {
         throw new UnauthorizedException("Account is not eligible for recovery");
       }
-      if (!(await this.isDeletionUnrestricted(user.id))) {
+      if ((await this.recoveryRevision(user.id)) !== (record.revision ?? "1")) {
         throw new UnauthorizedException("Account is not eligible for recovery");
       }
 
@@ -202,7 +216,10 @@ export class CanonicalRecoveryService {
             ]),
           )
           .digest("hex");
-        await this.safetyOrdering.runAccountMutation({
+        // A terminal SOC replay did not redeem the factor in this call.
+        // It cannot establish a second success after a lost Redis deletion.
+        let appliedHere = false;
+        const result = await this.safetyOrdering.runAccountMutation({
           operationId,
           subjectId: user.id,
           commandHash,
@@ -210,6 +227,12 @@ export class CanonicalRecoveryService {
             await transaction.$queryRaw(
               Prisma.sql`SELECT "id" FROM "User" WHERE "id" = ${user.id}::uuid FOR UPDATE`,
             );
+            const [decision] = await transaction.$queryRaw<
+              Array<{ restricted: boolean }>
+            >`
+              SELECT NOT EXISTS (SELECT 1 FROM public.auth_lifecycle_current WHERE
+                subject=${user.id}::uuid AND eligible AND revision::text=${record.revision ?? "1"}) AS restricted`;
+            if (decision?.restricted) return "denied";
             const currentUser = await transaction.user.findUnique({
               where: { id: user.id },
               select: { isVerified: true, accountStatus: true },
@@ -273,9 +296,14 @@ export class CanonicalRecoveryService {
                 );
               }
             }
+            appliedHere = true;
             return undefined;
           },
         });
+        if (result === "denied" || !appliedHere)
+          throw new UnauthorizedException(
+            "Account is not eligible for recovery",
+          );
       } catch (error) {
         if (isPrismaUniqueConstraintError(error)) {
           throw new UnauthorizedException(
@@ -312,22 +340,21 @@ export class CanonicalRecoveryService {
     }
   }
 
-  private async isDeletionUnrestricted(subject: string): Promise<boolean> {
-    const [tombstone, pending] = await Promise.all([
+  private async recoveryRevision(subject: string): Promise<string | null> {
+    const [tombstone, rows] = await Promise.all([
       this.prisma.accountDeletionTombstone.findUnique({
         where: { authSubject: subject },
         select: { authSubject: true },
       }),
-      this.prisma.$queryRaw<Array<{ restricted: boolean }>>`
-        SELECT EXISTS (
-          SELECT 1 FROM safety_operations
-           WHERE subjects @> ARRAY[${subject}::uuid]
-             AND request_metadata->>'purpose' = 'ACCOUNT_DELETION_V1'
-             AND state IN ('REQUESTED', 'HELD', 'RECOVERY_REQUIRED')
-        ) AS restricted
+      this.prisma.$queryRaw<Array<{ restricted: boolean; revision: string }>>`
+        SELECT NOT eligible AS restricted, revision::text AS revision
+        FROM public.auth_lifecycle_current WHERE subject=${subject}::uuid
       `,
     ]);
-    return !tombstone && pending[0]?.restricted !== true;
+    // Existing reset tokens have no revision and can only belong to bootstrap.
+    return !tombstone && rows[0]?.restricted === false
+      ? (rows[0].revision ?? "1")
+      : null;
   }
 
   private requireEnabled(): void {

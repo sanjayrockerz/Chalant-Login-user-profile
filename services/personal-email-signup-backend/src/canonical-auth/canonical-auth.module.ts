@@ -1,3 +1,11 @@
+import {
+  AccountManagementController,
+  AccountManagementService,
+} from "./account-management";
+import {
+  LifecycleDelivery,
+  LifecycleAuthorityController,
+} from "./lifecycle-delivery";
 import { Module } from "@nestjs/common";
 import { JwtModule } from "@nestjs/jwt";
 import { PrismaModule } from "../../prisma/prisma.module";
@@ -55,6 +63,8 @@ import { AccountDeletionRecoveryWorker } from "./account-deletion-recovery.worke
     }),
   ],
   controllers: [
+    AccountManagementController,
+    LifecycleAuthorityController,
     CanonicalAuthController,
     GoogleAuthController,
     AppleAuthController,
@@ -65,6 +75,8 @@ import { AccountDeletionRecoveryWorker } from "./account-deletion-recovery.worke
     AccountDeletionController,
   ],
   providers: [
+    AccountManagementService,
+    LifecycleDelivery,
     PasswordBreachService,
     PasswordPolicyService,
     CanonicalAuthService,

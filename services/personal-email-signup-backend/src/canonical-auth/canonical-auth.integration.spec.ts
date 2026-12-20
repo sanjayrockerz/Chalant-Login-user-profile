@@ -2,12 +2,17 @@ jest.unmock("../config/config.service");
 
 import { INestApplication, UnauthorizedException } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
-import { PrismaService } from "../../prisma/prisma.module";
+import type { Prisma } from "@prisma/client";
+import {
+  AuthSafetyPrismaService,
+  PrismaService,
+} from "../../prisma/prisma.module";
 import { ConfigService } from "../config/config.service";
 import { RedisService } from "../redis/redis.service";
 import { CanonicalAuthModule } from "./canonical-auth.module";
 import { CanonicalRecoveryService } from "./canonical-recovery.service";
 import { CanonicalAuthService } from "./canonical-auth.service";
+import { SafetyOrderingService } from "../safety-ordering/safety-ordering.service";
 import { Server } from "http";
 import request from "supertest";
 import { createHash, createHmac, randomBytes, randomUUID } from "crypto";
@@ -37,6 +42,7 @@ const introspectionV2Path = "/internal/v2/auth/token/validate";
 describeDatabase("canonical password authentication HTTP contract", () => {
   let app: INestApplication;
   let prisma: PrismaService;
+  let writer: AuthSafetyPrismaService;
   let redis: RedisService;
   let recovery: CanonicalRecoveryService;
   let authService: CanonicalAuthService;
@@ -73,6 +79,7 @@ describeDatabase("canonical password authentication HTTP contract", () => {
     await app.init();
     server = app.getHttpServer() as unknown as Server;
     prisma = moduleRef.get(PrismaService);
+    writer = moduleRef.get(AuthSafetyPrismaService);
     redis = moduleRef.get(RedisService);
     recovery = moduleRef.get(CanonicalRecoveryService);
     authService = moduleRef.get(CanonicalAuthService);
@@ -503,23 +510,30 @@ describeDatabase("canonical password authentication HTTP contract", () => {
     const tokenRecord = { purpose: "password-reset-v1", userId: user.id };
     await redis.set(redisKey, tokenRecord, 900);
 
-    const originalTransaction = prisma.$transaction.bind(prisma) as (
-      callback: (transaction: unknown) => Promise<void>,
-    ) => Promise<void>;
-    const prismaWithTransactionOverride = prisma as unknown as {
-      $transaction: (
-        callback: (transaction: unknown) => Promise<void>,
-      ) => Promise<void>;
-    };
-    prismaWithTransactionOverride.$transaction = (callback) =>
-      originalTransaction(async (transaction) => {
-        await callback(transaction);
-        throw new Error("forced transaction rollback");
-      });
-    await expect(
-      recovery.resetPassword(rawToken, "Strong-password-123!"),
-    ).rejects.toThrow("forced transaction rollback");
-    prismaWithTransactionOverride.$transaction = originalTransaction;
+    // The SOC writer owns this transaction. Simulate loss only after
+    // consumption and session revocation, never during the separate claim.
+    type Run = <T>(
+      fn: (tx: Prisma.TransactionClient) => Promise<T>,
+      options?: object,
+    ) => Promise<T>;
+    const target = writer as unknown as { $transaction: Run };
+    const original = target.$transaction.bind(writer) as Run;
+    target.$transaction = (fn, options) =>
+      original(async (tx) => {
+        const value = await fn(tx);
+        if (
+          await tx.passwordRecoveryConsumption.count({ where: { tokenHash } })
+        )
+          throw new Error("forced transaction rollback");
+        return value;
+      }, options);
+    try {
+      await expect(
+        recovery.resetPassword(rawToken, "Strong-password-123!"),
+      ).rejects.toThrow("forced transaction rollback");
+    } finally {
+      target.$transaction = original;
+    }
 
     expect(
       await prisma.passwordRecoveryConsumption.count({ where: { tokenHash } }),
@@ -847,6 +861,59 @@ describeDatabase("canonical password authentication HTTP contract", () => {
     ).toBe(1);
   });
 
+  it("returns a durable conflict while another operation owns the account between transactions", async () => {
+    const email = `phase2a-held-${Date.now()}@example.test`;
+    const subject = await registerAndVerify(
+      email,
+      `phase2a_held_${Date.now()}`,
+    );
+    const login = await request(server)
+      .post("/auth/login")
+      .send({ email, password: "A sufficiently unique passphrase 2026!" })
+      .expect(200);
+    const revoke = () =>
+      request(server)
+        .post("/auth/sessions/revoke-all")
+        .set(
+          "Authorization",
+          `Bearer ${(login.body as TokenBody).access_token}`,
+        );
+    const soc = app.get(SafetyOrderingService);
+    const operationId = randomUUID();
+    const commandHash = createHash("sha256").update(operationId).digest("hex");
+    const holder = await soc.createOrGet(
+      {
+        id: "auth-account-lifecycle",
+        audience: "auth-safety-ordering",
+        scope: "safety:operations:request",
+      },
+      {
+        operationId,
+        type: "ACCOUNT_MUTATION",
+        subjects: [subject],
+        commandHash,
+      },
+    );
+    expect(holder.state).toBe("HELD");
+    await revoke().expect(409);
+    const heldSession = await prisma.identitySession.findFirstOrThrow({
+      where: { userId: subject, revokedAt: null },
+    });
+    expect(heldSession.id).toBeTruthy();
+    await soc.runAccountMutation({
+      operationId,
+      subjectId: subject,
+      commandHash,
+      commit: () => Promise.resolve(null),
+    });
+    await revoke().expect(204);
+    expect(
+      await prisma.identitySession.count({
+        where: { userId: subject, revokedAt: null },
+      }),
+    ).toBe(0);
+  });
+
   it("orders logout-all after Auth-session refresh rotation", async () => {
     const email = `phase2a-logout-refresh-race-${Date.now()}@example.test`;
     const subject = await registerAndVerify(
@@ -889,7 +956,8 @@ describeDatabase("canonical password authentication HTTP contract", () => {
           SELECT count(*) AS count
           FROM pg_stat_activity
           WHERE datname = current_database()
-            AND usename = current_user
+            AND usename = ${decodeURIComponent(new URL(process.env.AUTH_SAFETY_DATABASE_URL).username)}
+            AND query ILIKE '%identity_sessions%'
             AND wait_event = 'PgSleep'
         `;
         if (Number(rows[0]?.count ?? 0) > 0) {
@@ -908,20 +976,19 @@ describeDatabase("canonical password authentication HTTP contract", () => {
         revokeAll,
       ]);
       expect(refreshResponse.status).toBe(200);
-      expect(revokeResponse.status).toBe(409);
-      const heldSession = await prisma.identitySession.findFirstOrThrow({
-        where: { userId: subject, revokedAt: null },
-      });
-      expect(heldSession.id).toBeTruthy();
-      await request(server)
-        .post("/auth/sessions/revoke-all")
-        .set("Authorization", `Bearer ${loginBody.access_token}`)
-        .expect(204);
+      // A transaction holding the resource row serializes revoke behind rotation.
+      expect(revokeResponse.status).toBe(204);
       expect(
         await prisma.identitySession.count({
           where: { userId: subject, revokedAt: null },
         }),
       ).toBe(0);
+      await request(server)
+        .post("/auth/refresh")
+        .send({
+          refresh_token: (refreshResponse.body as TokenBody).refresh_token,
+        })
+        .expect(401);
     } finally {
       await prisma.$executeRawUnsafe(
         `DROP TRIGGER IF EXISTS ${triggerName} ON identity_sessions`,
