@@ -10,6 +10,8 @@ import {
 } from "@nestjs/common";
 import { Pool } from "pg";
 import { randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
+import { authLifecycleInstrumentation as metrics } from "./lifecycle-instrumentation";
 import {
   attest,
   digest,
@@ -52,6 +54,7 @@ export class LifecycleDelivery {
   private db?: Pool;
   private timer?: NodeJS.Timeout;
   private active?: Promise<void>;
+  private lastScheduledAt?: number;
   private readonly log = new Logger(LifecycleDelivery.name);
   async onModuleInit() {
     if (!enabled()) return;
@@ -111,6 +114,15 @@ export class LifecycleDelivery {
     )
       return;
     this.timer = setInterval(() => {
+      const scheduledAt = performance.now();
+      if (this.lastScheduledAt !== undefined) {
+        metrics.record(
+          "worker_scheduling_delay",
+          Math.max(0, scheduledAt - this.lastScheduledAt - 200),
+        );
+      }
+      this.lastScheduledAt = scheduledAt;
+      metrics.increment("workerTicks");
       if (this.active === undefined)
         this.active = this.drain()
           .catch(() => this.log.warn("Lifecycle drain unavailable"))
@@ -123,25 +135,75 @@ export class LifecycleDelivery {
     clearInterval(this.timer);
     await this.active;
     await this.db?.end();
+    metrics.shutdown();
   }
   private pool() {
     if (!this.db) throw new ServiceUnavailableException();
     return this.db;
   }
   private async drain() {
+    const drainStart = performance.now();
     const db = this.pool();
-    const { rows } = await db.query<{ token: string; payload: Row }>(
-      "SELECT * FROM auth_lifecycle.claim_profile()",
-    );
+    const claimStart = performance.now();
+    let rows: Array<{ token: string; payload: Row }>;
+    try {
+      ({ rows } = await db.query<{ token: string; payload: Row }>(
+        "SELECT * FROM auth_lifecycle.claim_profile()",
+      ));
+      metrics.record(
+        "outbox_claim_query_elapsed",
+        performance.now() - claimStart,
+      );
+    } catch (error) {
+      metrics.record(
+        "outbox_claim_query_elapsed",
+        performance.now() - claimStart,
+        true,
+      );
+      throw error;
+    }
+    metrics.increment("outboxRowsClaimed", rows.length);
+    metrics.setPoolState(db.totalCount, db.idleCount, db.waitingCount);
     await Promise.allSettled(
       rows.map(async ({ token, payload }) => {
         let receipt: unknown = null;
+        const preparationStart = performance.now();
+        const deliveryStart = performance.now();
+        metrics.increment("deliveryAttempts");
         try {
           const response = await lifecyclePost<unknown>("deliver", payload);
-          if (validReceipt(response, payload)) receipt = response;
+          metrics.record(
+            "signed_http_delivery",
+            performance.now() - deliveryStart,
+          );
+          const validationStart = performance.now();
+          if (validReceipt(response, payload)) {
+            receipt = response;
+            metrics.increment("acknowledgments");
+            if ((response as Row).outcome === "duplicate")
+              metrics.increment("duplicates");
+          } else {
+            metrics.increment("invalidReceipts");
+          }
+          metrics.record(
+            "receipt_validation",
+            performance.now() - validationStart,
+            receipt === null,
+          );
         } catch {
+          metrics.increment("deliveryFailures");
+          metrics.record(
+            "signed_http_delivery",
+            performance.now() - deliveryStart,
+            true,
+          );
           /* ambiguous delivery remains pending */
         }
+        metrics.record(
+          "delivery_preparation",
+          performance.now() - preparationStart,
+        );
+        const settlementStart = performance.now();
         try {
           await db.query("SELECT auth_lifecycle.settle($1,$2,$3,$4)", [
             token,
@@ -149,17 +211,35 @@ export class LifecycleDelivery {
             payload.revision,
             receipt,
           ]);
+          metrics.record(
+            "acknowledgment_settlement",
+            performance.now() - settlementStart,
+          );
         } catch {
+          metrics.record(
+            "acknowledgment_settlement",
+            performance.now() - settlementStart,
+            true,
+          );
           this.log.warn("Lifecycle settlement pending lease recovery");
         }
       }),
     );
+    metrics.record("worker_drain_total", performance.now() - drainStart);
   }
   async claim(id: string) {
+    const started = performance.now();
     const r = await this.pool().query(
       "WITH expired AS (DELETE FROM auth_lifecycle.nonce WHERE expires < clock_timestamp()) INSERT INTO auth_lifecycle.nonce(id) VALUES($1) ON CONFLICT DO NOTHING",
       [id],
     );
+    metrics.record(
+      "nonce_claim",
+      performance.now() - started,
+      r.rowCount !== 1,
+    );
+    metrics.increment("nonceClaims");
+    if (r.rowCount !== 1) metrics.increment("nonceReplays");
     return r.rowCount === 1;
   }
   async query(purpose: string, input: unknown) {
@@ -172,11 +252,29 @@ export class LifecycleDelivery {
       input.subjects.length <= 100 &&
       input.subjects.every(uuid)
     ) {
-      const { rows } = await db.query<Row>(
-        "SELECT subject,revision::float8 AS revision,eligible FROM public.auth_lifecycle_current WHERE subject=ANY($1::uuid[]) ORDER BY subject",
-        [input.subjects],
-      );
-      return { accounts: rows };
+      metrics.increment("eligibilityCalls");
+      metrics.increment("eligibilitySubjects", input.subjects.length);
+      const started = performance.now();
+      try {
+        const { rows } = await db.query<Row>(
+          "SELECT subject,revision::float8 AS revision,eligible FROM public.auth_lifecycle_current WHERE subject=ANY($1::uuid[]) ORDER BY subject",
+          [input.subjects],
+        );
+        metrics.record(
+          "auth_eligibility_database",
+          performance.now() - started,
+        );
+        metrics.increment("eligibilityRows", rows.length);
+        metrics.setPoolState(db.totalCount, db.idleCount, db.waitingCount);
+        return { accounts: rows };
+      } catch (error) {
+        metrics.record(
+          "auth_eligibility_database",
+          performance.now() - started,
+          true,
+        );
+        throw error;
+      }
     }
     if (
       purpose === "journal" &&
@@ -220,11 +318,14 @@ export class LifecycleDelivery {
 export class LifecycleAuthorityController {
   constructor(private readonly delivery: LifecycleDelivery) {}
   private handle(p: string, input: unknown) {
+    const started = performance.now();
     return receive(
       p,
       input,
       (id) => this.delivery.claim(id),
       (b) => this.delivery.query(p, b),
+    ).finally(() =>
+      metrics.record("request_acceptance", performance.now() - started),
     );
   }
   @Post("current") @HttpCode(200) current(@Body() input: unknown) {
