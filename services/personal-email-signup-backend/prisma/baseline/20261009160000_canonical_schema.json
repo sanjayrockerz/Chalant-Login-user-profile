@@ -1,7 +1,7 @@
 {
   "baselineId": "20261009160000_canonical_schema",
   "schemaPath": "prisma/auth.schema.prisma",
-  "schemaSha256": "164f562be62000159015ff6dc40ac7ce6f245cbc2e6a5712ff8fddaf8c6341d7",
+  "schemaSha256": "2079641f4e05faeb45f58b469b87c92f0fd47a8c57a24de3d45da87f76ae965e",
   "authority": "canonical-prisma-schema",
   "freshInstallCommand": "npm run migration:fresh:init",
   "historicalPolicy": "immutable-legacy-migrations",
