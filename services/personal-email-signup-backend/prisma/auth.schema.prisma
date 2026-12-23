@@ -29,6 +29,16 @@ enum UserAccountStatus {
   DISABLED
 }
 
+enum PlatformDesignationKind {
+  CURATOR
+  CREATOR
+}
+
+enum PlatformDesignationState {
+  CURRENT
+  REVOKED
+}
+
 enum OnboardingStatus {
   NOT_STARTED
   IN_PROGRESS
@@ -111,6 +121,7 @@ model User {
   identitySessions    IdentitySession[]
   legacyMappings      LegacyIdentityMapping[]
   policyAcceptances   PolicyAcceptance[]
+  platformDesignations PlatformDesignationFact[]
 
   @@unique([phone], map: "users_phone_key")
   @@index([hashedPhone], map: "idx_users_hashed_phone")
@@ -125,6 +136,24 @@ model AccountDeletionTombstone {
   deletedAt         DateTime @default(now()) @map("deleted_at") @db.Timestamptz(6)
 
   @@map("account_deletion_tombstones")
+}
+
+/// Auth-owned platform designation source facts. This model has no production
+/// grant/revoke endpoint. Runtime consumers receive read-only grants only.
+model PlatformDesignationFact {
+  id             String                  @id @default(uuid()) @db.Uuid
+  authSubject    String                  @map("auth_subject") @db.Uuid
+  designation    PlatformDesignationKind
+  state          PlatformDesignationState @default(CURRENT)
+  revision       BigInt                  @default(1)
+  designatedAt   DateTime                @default(now()) @map("designated_at") @db.Timestamptz(6)
+  revokedAt      DateTime?               @map("revoked_at") @db.Timestamptz(6)
+  changedAt      DateTime                @default(now()) @map("changed_at") @db.Timestamptz(6)
+  user           User                    @relation(fields: [authSubject], references: [id], onDelete: Cascade)
+
+  @@unique([authSubject, designation], map: "platform_designation_facts_subject_kind_key")
+  @@index([authSubject], map: "platform_designation_facts_subject_idx")
+  @@map("platform_designation_facts")
 }
 
 /// Durable ordering ledger for source-owner coordination. It contains operation

@@ -1,7 +1,7 @@
 {
   "baselineId": "20261009160000_canonical_schema",
   "schemaPath": "prisma/auth.schema.prisma",
-  "schemaSha256": "8c11a43c70be11c779dcc10230bf49201dd6f547843b24e3d9857a042cc6c6ff",
+  "schemaSha256": "164f562be62000159015ff6dc40ac7ce6f245cbc2e6a5712ff8fddaf8c6341d7",
   "authority": "canonical-prisma-schema",
   "freshInstallCommand": "npm run migration:fresh:init",
   "historicalPolicy": "immutable-legacy-migrations",
@@ -39,6 +39,7 @@
     "20261126190000_auth_outbox_delivery_outcomes": "c3b66ffa670931b26e3cdab0be80ecea531ec96c2776cb57a6fce6cc888dbdca",
     "20261218101500_auth_history_read_safety_operation": "7518076af7217223d23bdb96a8aedc16fe4dfbbff2988b9188abf5dce8810992",
     "20261220100000_account_management": "e0303a16005869706fe3d320b9e758e69fed7292727e5db866231f0a859da03b",
-    "20261220110000_lifecycle_delivery": "bfce762b99bc9b5553bff8405de205ce126bde16ce0951a9f6e79139d4eb93b0"
+    "20261220110000_lifecycle_delivery": "bfce762b99bc9b5553bff8405de205ce126bde16ce0951a9f6e79139d4eb93b0",
+    "20261222120000_platform_designation_authority": "c7bb49f66ef71271b7d533deb9f42ef3cf2ad2e2ea501e3cb045dc3c1baeebcc"
   }
 }
