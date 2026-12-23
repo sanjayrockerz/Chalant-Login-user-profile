@@ -157,6 +157,7 @@ describe("restricted account management", () => {
     await expect(
       x.service.change("REQUEST_DELETION", header, operationId, {
         confirm: true,
+        disposition: "PUBLIC_CONTRIBUTIONS_DELETE",
       }),
     ).resolves.toMatchObject({ revision: 7 });
     expect(x.runAccountMutation).toHaveBeenCalledWith(

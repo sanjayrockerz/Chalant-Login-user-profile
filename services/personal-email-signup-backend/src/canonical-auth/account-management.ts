@@ -46,6 +46,7 @@ type Action =
   | "DEACTIVATE"
   | "REACTIVATE"
   | "REQUEST_DELETION"
+  | "AMEND_DISPOSITION"
   | "CANCEL_DELETION"
   | "FINALIZE_DELETION";
 type Decision = {
@@ -176,7 +177,12 @@ export class AccountManagementService implements OnModuleInit, OnModuleDestroy {
     `;
     if (!row)
       throw new UnauthorizedException("Restricted authentication required");
-    return row;
+    return {
+      ...row,
+      authDeletionComplete: ["DELETION_IN_PROGRESS", "DELETED"].includes(
+        row.event.state,
+      ),
+    };
   }
 
   async challenge(header: string, body: unknown) {
@@ -207,15 +213,28 @@ export class AccountManagementService implements OnModuleInit, OnModuleDestroy {
     const session = await this.session(header);
     const operationId = uuid(key);
     const cancellation = action === "CANCEL_DELETION";
+    const amendment = action === "AMEND_DISPOSITION";
+    const selecting = amendment || action === "REQUEST_DELETION";
     const input = fields(
       body,
-      cancellation
-        ? ["confirm", "requestId", "challengeId", "token"]
-        : ["confirm"],
+      selecting
+        ? ["confirm", "disposition", ...(amendment ? ["requestId"] : [])]
+        : cancellation
+          ? ["confirm", "requestId", "challengeId", "token"]
+          : ["confirm"],
     );
     if (input.confirm !== true)
       throw new BadRequestException("Explicit confirmation is required");
-    const requestId = cancellation ? uuid(input.requestId) : null;
+    const disposition = selecting ? input.disposition : null;
+    if (
+      selecting &&
+      disposition !== "PUBLIC_CONTRIBUTIONS_DELETE" &&
+      disposition !== "PUBLIC_CONTRIBUTIONS_ANONYMIZE"
+    )
+      throw new BadRequestException(
+        "Explicit public contribution disposition required",
+      );
+    const requestId = cancellation || amendment ? uuid(input.requestId) : null;
     const challengeId = cancellation ? uuid(input.challengeId) : null;
     let tokenHash: string | null = null;
     if (cancellation) {
@@ -235,6 +254,7 @@ export class AccountManagementService implements OnModuleInit, OnModuleDestroy {
       session,
       challengeId,
       tokenHash,
+      disposition as string | null,
     );
     if (decision.denied === "credential" || decision.denied === "challenge")
       throw new UnauthorizedException("Verification failed");
@@ -251,6 +271,7 @@ export class AccountManagementService implements OnModuleInit, OnModuleDestroy {
     session: Session | null,
     challengeId: string | null = null,
     tokenHash: string | null = null,
+    disposition: string | null = null,
   ) {
     const commandHash = digest([
       "auth-account-management-v3",
@@ -259,6 +280,7 @@ export class AccountManagementService implements OnModuleInit, OnModuleDestroy {
       requestId,
       challengeId,
       tokenHash,
+      ...(disposition ? [disposition] : []),
     ]);
     // SOC reads result.version before result.revision. The event's contract
     // version must never be persisted as the source revision.
@@ -271,7 +293,7 @@ export class AccountManagementService implements OnModuleInit, OnModuleDestroy {
       commandHash,
       commit: async (tx) => {
         const [row] = await tx.$queryRaw<Array<{ result: Decision }>>`
-          SELECT public.auth_lifecycle_apply(${subject}::uuid,${action}::text,${requestId}::uuid,
+          SELECT public.auth_lifecycle_apply(${subject}::uuid,${disposition ? action + "/" + disposition : action}::text,${requestId}::uuid,
             ${challengeId}::uuid,${tokenHash}::text,${session?.credential ?? null}::text,
             ${session?.expires ?? null}::bigint) AS result`;
         if (!row?.result)
@@ -420,6 +442,15 @@ export class AccountManagementController {
     @Body() body: unknown,
   ) {
     return this.service.change("REQUEST_DELETION", auth, key, body);
+  }
+  @Post("amend-disposition")
+  @HttpCode(200)
+  amendDisposition(
+    @Headers("authorization") auth: string,
+    @Headers("idempotency-key") key: string,
+    @Body() body: unknown,
+  ) {
+    return this.service.change("AMEND_DISPOSITION", auth, key, body);
   }
   @Post("cancel-deletion")
   @HttpCode(200)
