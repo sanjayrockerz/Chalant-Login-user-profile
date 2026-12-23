@@ -322,6 +322,37 @@ export class SafetyOrderingService implements OnModuleInit {
     );
   }
 
+  // Advance the recovery order durably before external I/O. This short SOC
+  // write is scheduling only. The account lock and exact receipts still own
+  // settlement. A crash leaves the entire page eligible on the next traversal.
+  async rotatePendingDeletions(limit: number) {
+    const boundedLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    return this.prisma.$queryRaw<
+      Array<{ operationId: string; subject: string }>
+    >`
+      WITH page AS (
+        SELECT id, created_at, updated_at
+        FROM safety_operations
+        WHERE operation_type = 'ACCOUNT_MUTATION'
+          AND caller_service_id = 'auth-account-lifecycle'
+          AND state IN ('REQUESTED', 'HELD', 'RECOVERY_REQUIRED')
+          AND request_metadata->>'purpose' = 'ACCOUNT_DELETION_V1'
+          AND request_metadata->>'phase' = 'PREPARING'
+        ORDER BY updated_at, created_at, id
+        LIMIT ${boundedLimit}
+        FOR UPDATE SKIP LOCKED
+      ), rotated AS (
+        UPDATE safety_operations AS op
+        SET updated_at = statement_timestamp()
+        FROM page WHERE op.id = page.id
+        RETURNING op.id, op.subjects[1] AS subject
+      )
+      SELECT rotated.id::text AS "operationId", rotated.subject::text AS subject
+      FROM rotated JOIN page USING (id)
+      ORDER BY page.updated_at, page.created_at, page.id
+    `;
+  }
+
   async reserveMatch(caller: SafetyCaller, input: MatchReservationDto) {
     const commitmentTestEnabled = this.matchCommitmentTestEnabled();
     const productionMatchEnabled = this.matchProductionEnabled();

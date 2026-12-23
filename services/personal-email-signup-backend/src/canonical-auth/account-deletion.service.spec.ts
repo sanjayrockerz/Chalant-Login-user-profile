@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { ServiceUnavailableException } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
-import { PrismaService } from "../../prisma/prisma.module";
+import {
+  AuthSafetyPrismaService,
+  PrismaService,
+} from "../../prisma/prisma.module";
 import { ConfigService } from "../config/config.service";
 import { SafetyOrderingService } from "../safety-ordering/safety-ordering.service";
 import { AuthAccountDeletionFenceClient } from "./account-deletion-fence.client";
@@ -65,7 +68,12 @@ describe("AccountDeletionService", () => {
         delete: jest.fn(),
       },
     };
+    const coordinator = new SafetyOrderingService(
+      prisma as unknown as AuthSafetyPrismaService,
+    );
     const safety = {
+      rotatePendingDeletions: (limit: number) =>
+        coordinator.rotatePendingDeletions(limit),
       beginAccountDeletion: jest.fn().mockResolvedValue({ state: "HELD" }),
       runAccountMutation: jest.fn(
         ({ commit }: { commit: (tx: typeof mutationTx) => Promise<unknown> }) =>
@@ -157,6 +165,10 @@ describe("AccountDeletionService", () => {
     deps.prisma.$queryRaw.mockResolvedValueOnce([{ operationId, subject }]);
     const result = await service.recoverPendingDeletions(25);
     expect(result).toBe(1);
+    const [sql, limit] = deps.prisma.$queryRaw.mock.calls[0];
+    expect(limit).toBe(25);
+    expect(sql.join(" ")).toContain("FOR UPDATE SKIP LOCKED");
+    expect(sql.join(" ")).toContain("SET updated_at = statement_timestamp()");
     expect(deps.safety.beginAccountDeletion).toHaveBeenCalledWith({
       operationId,
       subjectId: subject,

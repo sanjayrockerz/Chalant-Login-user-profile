@@ -31,6 +31,7 @@ export class ChatProfileOutboxWorker implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
   private readonly runningEventTypes = new Set<string>();
   private stopping = false;
+  private refreshingBacklog = false;
   private readonly activePolls = new Set<Promise<void>>();
 
   constructor(
@@ -556,7 +557,9 @@ export class ChatProfileOutboxWorker implements OnModuleInit, OnModuleDestroy {
   }
 
   private async refreshBacklogMetrics(): Promise<void> {
-    if (!this.metrics) return;
+    // Skip redundant samples, never queue polls behind a slow aggregate.
+    if (!this.metrics || this.stopping || this.refreshingBacklog) return;
+    this.refreshingBacklog = true;
     try {
       const now = Date.now();
       const pending = await this.prisma.outboxEvent.groupBy({
@@ -590,6 +593,8 @@ export class ChatProfileOutboxWorker implements OnModuleInit, OnModuleDestroy {
         "Auth outbox backlog metric refresh failed",
         error instanceof Error ? error.name : "UnknownError",
       );
+    } finally {
+      this.refreshingBacklog = false;
     }
   }
 

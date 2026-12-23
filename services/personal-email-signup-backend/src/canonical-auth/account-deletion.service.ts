@@ -311,20 +311,7 @@ export class AccountDeletionService {
    * still reachable only after every signed receipt validates.
    */
   async recoverPendingDeletions(limit = 25): Promise<number> {
-    const boundedLimit = Math.max(1, Math.min(100, Math.floor(limit)));
-    const pending = await this.prisma.$queryRaw<
-      Array<{ operationId: string; subject: string }>
-    >`
-      SELECT id::text AS "operationId", subjects[1]::text AS subject
-      FROM safety_operations
-      WHERE operation_type = 'ACCOUNT_MUTATION'
-        AND caller_service_id = 'auth-account-lifecycle'
-        AND state IN ('REQUESTED', 'HELD', 'RECOVERY_REQUIRED')
-        AND request_metadata->>'purpose' = 'ACCOUNT_DELETION_V1'
-        AND request_metadata->>'phase' = 'PREPARING'
-      ORDER BY updated_at ASC, created_at ASC
-      LIMIT ${boundedLimit}
-    `;
+    const pending = await this.safety.rotatePendingDeletions(limit);
     let attempted = 0;
     for (const operation of pending) {
       if (

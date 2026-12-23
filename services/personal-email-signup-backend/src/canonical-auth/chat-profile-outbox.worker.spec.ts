@@ -367,6 +367,47 @@ describe("ChatProfileOutboxWorker", () => {
     expect(rejected?.[0].data?.lastError).toBe("Chat returned HTTP 401");
   });
 
+  it("coalesces blocked metrics without stopping delivery and resumes after failure", async () => {
+    let start!: () => void;
+    let fail!: () => void;
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    const groupBy = jest
+      .fn<Promise<never[]>, []>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            fail = () => reject(new Error("sample unavailable"));
+            start();
+          }),
+      )
+      .mockResolvedValue([]);
+    Object.assign(prisma.outboxEvent, { groupBy });
+    const metrics = new MetricsService();
+    const sample = jest.spyOn(metrics.authOutboxOldestPendingAgeSeconds, "set");
+    const monitored = new ChatProfileOutboxWorker(
+      prisma as unknown as PrismaService,
+      prisma as never,
+      config as never,
+      metrics,
+    );
+    const first = monitored.deliverOne();
+    await started;
+    for (let i = 0; i < 4; i++) await monitored.deliverOne();
+    expect(groupBy).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(5);
+    fail();
+    await first;
+    await monitored.deliverOne();
+    expect(groupBy).toHaveBeenCalledTimes(2);
+    expect(sample).toHaveBeenCalled();
+    await monitored.onModuleDestroy();
+    await monitored.deliverOne();
+    expect(groupBy).toHaveBeenCalledTimes(2);
+    expect(requests).toHaveLength(6);
+  });
+
   it("waits for an active delivery to persist its acknowledgement during shutdown", async () => {
     nextStatus = undefined;
 
