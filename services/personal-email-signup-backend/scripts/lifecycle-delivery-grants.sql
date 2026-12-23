@@ -5,4 +5,9 @@ GRANT SELECT ON public.auth_lifecycle_current,public.auth_lifecycle_journal,auth
 GRANT INSERT,SELECT,DELETE ON auth_lifecycle.nonce TO :"delivery_role";
 GRANT INSERT ON auth_lifecycle.attestation TO :"delivery_role";
 GRANT EXECUTE ON FUNCTION auth_lifecycle.claim_profile(),auth_lifecycle.settle(uuid,uuid,bigint,jsonb) TO :"delivery_role";
+
+SELECT to_regclass('auth_lifecycle.disposition') IS NOT NULL AS has_disposition \gset
+\if :has_disposition
+GRANT SELECT (subject,terminal_op,terminal_revision,status,policy) ON auth_lifecycle.disposition TO :"delivery_role";
+\endif
 COMMIT;

@@ -38,6 +38,7 @@ export const digest = (v: unknown) =>
   createHash("sha256").update(canonical(v)).digest("hex");
 const routes: Record<string, [string, string]> = {
   deliver: ["auth", "profile"],
+  "community-disposition": ["community", "auth"],
   journal: ["profile", "auth"],
   current: ["profile", "auth"],
   reconcile: ["operator", "profile"],
@@ -47,7 +48,9 @@ type Ring = Record<string, { active: string; keys: Record<string, string> }>;
 function ring(): Ring {
   const keys = JSON.parse(process.env.ACCOUNT_LIFECYCLE_KEYS || "{}") as Ring;
   const secrets = new Set<string>();
-  for (const role of ["auth", "profile", "operator", "snapshot"]) {
+  const roles = ["auth", "profile", "operator", "snapshot"];
+  if (keys.community) roles.push("community");
+  for (const role of roles) {
     const r = keys[role];
     if (!r || !Object.prototype.hasOwnProperty.call(r.keys, r.active))
       throw Error("Lifecycle key absent");

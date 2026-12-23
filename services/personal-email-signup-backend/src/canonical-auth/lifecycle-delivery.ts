@@ -245,6 +245,22 @@ export class LifecycleDelivery {
   async query(purpose: string, input: unknown) {
     const db = this.pool();
     if (
+      purpose === "community-disposition" &&
+      shape(input, "operationId,revision,subject,version") &&
+      input.version === 1 &&
+      uuid(input.subject) &&
+      uuid(input.operationId) &&
+      Number.isSafeInteger(input.revision) &&
+      Number(input.revision) > 0
+    ) {
+      const { rows } = await db.query<{ policy: string | null }>(
+        "SELECT policy FROM auth_lifecycle.disposition WHERE subject=$1 AND terminal_op=$2 AND terminal_revision=$3 AND status IN ('AWAITING_CONSUMERS','UNRESOLVED')",
+        [input.subject, input.operationId, input.revision],
+      );
+      if (rows.length !== 1) throw new BadRequestException();
+      return { ...input, disposition: rows[0].policy ?? "UNRESOLVED" };
+    }
+    if (
       purpose === "current" &&
       shape(input, "subjects") &&
       Array.isArray(input.subjects) &&
@@ -327,6 +343,11 @@ export class LifecycleAuthorityController {
     ).finally(() =>
       metrics.record("request_acceptance", performance.now() - started),
     );
+  }
+  @Post("community-disposition")
+  @HttpCode(200)
+  communityDisposition(@Body() input: unknown) {
+    return this.handle("community-disposition", input);
   }
   @Post("current") @HttpCode(200) current(@Body() input: unknown) {
     return this.handle("current", input);
