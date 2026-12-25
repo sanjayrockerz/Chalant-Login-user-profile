@@ -1,3 +1,4 @@
+import { registry, Consumer, downstream } from "./lifecycle-consumers";
 import {
   BadRequestException,
   Body,
@@ -32,19 +33,24 @@ function shape(input: unknown, keys: string): input is Row {
     Object.keys(input).sort().join(",") === keys
   );
 }
-export function validReceipt(input: unknown, event: Row) {
+export function validReceipt(
+  input: unknown,
+  event: Row,
+  consumer: Consumer = "profile",
+) {
   return (
     shape(
       input,
       "consumer,currentRevision,digest,eventId,outcome,quarantined,revision,subject",
     ) &&
-    input.consumer === "profile" &&
+    input.consumer === consumer &&
     input.subject === event.subject &&
     input.eventId === event.eventId &&
     input.revision === event.revision &&
     input.digest === digest(event) &&
     Number.isSafeInteger(input.currentRevision) &&
     Number(input.currentRevision) >= 0 &&
+    (input.outcome !== "applied" || input.currentRevision === event.revision) &&
     typeof input.quarantined === "boolean" &&
     ["applied", "duplicate", "gap", "conflict"].some((v) => v === input.outcome)
   );
@@ -53,7 +59,7 @@ export function validReceipt(input: unknown, event: Row) {
 export class LifecycleDelivery {
   private db?: Pool;
   private timer?: NodeJS.Timeout;
-  private active?: Promise<void>;
+  private readonly active = new Map<Consumer, Promise<void>>();
   private lastScheduledAt?: number;
   private readonly log = new Logger(LifecycleDelivery.name);
   async onModuleInit() {
@@ -108,6 +114,30 @@ export class LifecycleDelivery {
  has_function_privilege('auth_lifecycle.settle(uuid,uuid,bigint,jsonb)','EXECUTE') AND
  has_function_privilege('auth_lifecycle.claim_profile()','EXECUTE') AS safe FROM pg_roles WHERE rolname=current_user`);
     if (!rows[0]?.safe) throw Error("Invalid lifecycle delivery role");
+    const recipients = registry().peers;
+    if (recipients.size > 1) {
+      const grants = await this.db.query<{
+        ok: boolean;
+      }>(`SELECT has_function_privilege('auth_lifecycle.claim_consumer(text)','EXECUTE')
+        AND has_function_privilege('auth_lifecycle.settle_consumer(text,uuid,uuid,bigint,jsonb)','EXECUTE')
+        AND has_function_privilege('auth_lifecycle.messaging_state(uuid)','EXECUTE')
+        AND has_table_privilege('auth_lifecycle.consumer_health','SELECT') AS ok`);
+      if (!grants.rows[0]?.ok)
+        throw Error("Missing consumer delivery privileges");
+    }
+    for (const name of [
+      "profile",
+      ...downstream,
+      "notifications",
+      "moderation",
+    ]) {
+      this.log.log(
+        "Lifecycle recipient " +
+          name +
+          " " +
+          (recipients.has(name as Consumer) ? "enabled" : "disabled"),
+      );
+    }
     if (
       process.env.NODE_ENV === "test" &&
       process.env.AUTH_LIFECYCLE_DISPATCH_PAUSED === "true"
@@ -123,17 +153,22 @@ export class LifecycleDelivery {
       }
       this.lastScheduledAt = scheduledAt;
       metrics.increment("workerTicks");
-      if (this.active === undefined)
-        this.active = this.drain()
-          .catch(() => this.log.warn("Lifecycle drain unavailable"))
+      for (const consumer of recipients.keys()) {
+        if (this.active.has(consumer)) continue;
+        const run = this.drain(consumer)
+          .catch(() =>
+            this.log.warn("Lifecycle drain unavailable for " + consumer),
+          )
           .finally(() => {
-            this.active = undefined;
+            this.active.delete(consumer);
           });
+        this.active.set(consumer, run);
+      }
     }, 200);
   }
   async onModuleDestroy() {
     clearInterval(this.timer);
-    await this.active;
+    await Promise.allSettled(this.active.values());
     await this.db?.end();
     metrics.shutdown();
   }
@@ -141,14 +176,17 @@ export class LifecycleDelivery {
     if (!this.db) throw new ServiceUnavailableException();
     return this.db;
   }
-  private async drain() {
+  private async drain(consumer: Consumer) {
     const drainStart = performance.now();
     const db = this.pool();
     const claimStart = performance.now();
     let rows: Array<{ token: string; payload: Row }>;
     try {
       ({ rows } = await db.query<{ token: string; payload: Row }>(
-        "SELECT * FROM auth_lifecycle.claim_profile()",
+        consumer === "profile"
+          ? "SELECT * FROM auth_lifecycle.claim_profile()"
+          : "SELECT * FROM auth_lifecycle.claim_consumer($1)",
+        consumer === "profile" ? [] : [consumer],
       ));
       metrics.record(
         "outbox_claim_query_elapsed",
@@ -171,13 +209,17 @@ export class LifecycleDelivery {
         const deliveryStart = performance.now();
         metrics.increment("deliveryAttempts");
         try {
-          const response = await lifecyclePost<unknown>("deliver", payload);
+          const response = await lifecyclePost<unknown>(
+            "deliver",
+            payload,
+            consumer,
+          );
           metrics.record(
             "signed_http_delivery",
             performance.now() - deliveryStart,
           );
           const validationStart = performance.now();
-          if (validReceipt(response, payload)) {
+          if (validReceipt(response, payload, consumer)) {
             receipt = response;
             metrics.increment("acknowledgments");
             if ((response as Row).outcome === "duplicate")
@@ -205,12 +247,18 @@ export class LifecycleDelivery {
         );
         const settlementStart = performance.now();
         try {
-          await db.query("SELECT auth_lifecycle.settle($1,$2,$3,$4)", [
-            token,
-            payload.subject,
-            payload.revision,
-            receipt,
-          ]);
+          await db.query(
+            consumer === "profile"
+              ? "SELECT auth_lifecycle.settle($1,$2,$3,$4)"
+              : "SELECT auth_lifecycle.settle_consumer($5,$1,$2,$3,$4)",
+            [
+              token,
+              payload.subject,
+              payload.revision,
+              receipt,
+              ...(consumer === "profile" ? [] : [consumer]),
+            ],
+          );
           metrics.record(
             "acknowledgment_settlement",
             performance.now() - settlementStart,
@@ -259,6 +307,18 @@ export class LifecycleDelivery {
       );
       if (rows.length !== 1) throw new BadRequestException();
       return { ...input, disposition: rows[0].policy ?? "UNRESOLVED" };
+    }
+    if (
+      purpose === "message-storage" &&
+      shape(input, "subject") &&
+      uuid(input.subject)
+    ) {
+      const result = await db.query<Row>(
+        "SELECT revision::float8 AS revision,decision FROM auth_lifecycle.messaging_state($1)",
+        [input.subject],
+      );
+      if (result.rows.length !== 1) throw new ServiceUnavailableException();
+      return { subject: input.subject, ...result.rows[0] };
     }
     if (
       purpose === "current" &&
@@ -348,6 +408,9 @@ export class LifecycleAuthorityController {
   @HttpCode(200)
   communityDisposition(@Body() input: unknown) {
     return this.handle("community-disposition", input);
+  }
+  @Post("message-storage") @HttpCode(200) storage(@Body() input: unknown) {
+    return this.handle("message-storage", input);
   }
   @Post("current") @HttpCode(200) current(@Body() input: unknown) {
     return this.handle("current", input);
