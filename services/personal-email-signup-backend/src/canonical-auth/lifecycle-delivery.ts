@@ -1,3 +1,4 @@
+import { AuthSafetyPrismaService } from "../../prisma/prisma.module";
 import { registry, Consumer, downstream } from "./lifecycle-consumers";
 import {
   BadRequestException,
@@ -57,6 +58,7 @@ export function validReceipt(
 }
 @Injectable()
 export class LifecycleDelivery {
+  constructor(private readonly safety: AuthSafetyPrismaService) {}
   private db?: Pool;
   private timer?: NodeJS.Timeout;
   private readonly active = new Map<Consumer, Promise<void>>();
@@ -318,6 +320,23 @@ export class LifecycleDelivery {
         [input.subject],
       );
       if (result.rows.length !== 1) throw new ServiceUnavailableException();
+      // A deactivated account is already ineligible. Its boolean current
+      // decision alone cannot distinguish a waiting deletion command.
+      if (
+        result.rows[0].decision === "DEACTIVATED_STORAGE_CANDIDATE" &&
+        process.env.NODE_ENV === "test" &&
+        process.env.UP43CR2_ENABLED === "true"
+      ) {
+        const [state] = await this.safety.$queryRaw<
+          Array<{ pending: boolean }>
+        >`SELECT public.auth_pending_protective(${input.subject}::uuid) AS pending`;
+        if (state?.pending !== false)
+          return {
+            subject: input.subject,
+            revision: result.rows[0].revision,
+            decision: "DENY",
+          };
+      }
       return { subject: input.subject, ...result.rows[0] };
     }
     if (

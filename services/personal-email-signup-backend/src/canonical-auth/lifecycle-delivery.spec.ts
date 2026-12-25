@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { digest, enabled } from "./lifecycle-transport";
-import { validReceipt } from "./lifecycle-delivery";
+import { LifecycleDelivery, validReceipt } from "./lifecycle-delivery";
 import vectors from "./lifecycle-v3.vectors.json";
 
 describe("account delivery v3", () => {
@@ -63,4 +63,32 @@ describe("account delivery v3", () => {
       process.env = old;
     }
   });
+});
+
+it("rejects pending protection even when the committed state already allows storage", async () => {
+  const env = process.env;
+  try {
+    process.env = { ...env, NODE_ENV: "test", UP43CR2_ENABLED: "true" };
+    const pending = jest
+      .fn()
+      .mockResolvedValueOnce([{ pending: true }])
+      .mockResolvedValueOnce([{ pending: false }])
+      .mockResolvedValueOnce([]);
+    const delivery = new LifecycleDelivery({ $queryRaw: pending } as never);
+    const candidate = {
+      revision: 2,
+      decision: "DEACTIVATED_STORAGE_CANDIDATE",
+    };
+    Object.assign(delivery, {
+      db: { query: () => Promise.resolve({ rows: [candidate] }) },
+    });
+    const request = () =>
+      delivery.query("message-storage", {
+        subject: "00000000-0000-4000-8000-000000000001",
+      });
+    for (const decision of ["DENY", candidate.decision, "DENY"])
+      await expect(request()).resolves.toMatchObject({ revision: 2, decision });
+  } finally {
+    process.env = env;
+  }
 });
