@@ -9,6 +9,7 @@ import {
 } from "@nestjs/common";
 import { CanonicalAuthService } from "./canonical-auth.service";
 import {
+  ActivityCheck,
   InternalServiceCredentialVerifier,
   TokenValidationRequest,
 } from "./internal-service-credential-verifier";
@@ -110,5 +111,48 @@ export class InternalTokenValidationController {
         : {}),
       service,
     };
+  }
+
+  @Post("v2/auth/activity/sessions")
+  @HttpCode(HttpStatus.OK)
+  async activity(
+    @Body() body: ActivityCheck,
+    @Headers("x-auth-service-id") serviceId: string,
+    @Headers("x-auth-key-id") keyId: string,
+    @Headers("x-auth-timestamp") timestamp: string,
+    @Headers("x-auth-nonce") nonce: string,
+    @Headers("x-auth-signature") signature: string,
+  ) {
+    const uuid = (s: unknown) =>
+      typeof s === "string" &&
+      /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
+    if (
+      !body ||
+      Object.keys(body).sort().join() !==
+        "audience,revision,scope,sessions,subject" ||
+      !uuid(body.subject) ||
+      !Number.isSafeInteger(body.revision) ||
+      body.revision < 1 ||
+      !Array.isArray(body.sessions) ||
+      !body.sessions.length ||
+      body.sessions.length > 16 ||
+      !body.sessions.every(uuid) ||
+      new Set(body.sessions).size !== body.sessions.length
+    )
+      throw new BadRequestException();
+    await this.credentials.verifyActivity(body, {
+      serviceId,
+      keyId,
+      timestamp,
+      nonce,
+      signature,
+    });
+    const { subject, revision, sessions } = body;
+    const eligible = await this.auth.activitySessions(
+      subject,
+      revision,
+      sessions,
+    );
+    return { version: 1, subject, revision, sessions, eligible };
   }
 }

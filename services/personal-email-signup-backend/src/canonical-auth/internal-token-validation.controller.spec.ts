@@ -267,3 +267,64 @@ describe("InternalTokenValidationController", () => {
     });
   });
 });
+
+it("binds a bounded activity check to Profile, purpose, ordered references and route", async () => {
+  const id = "user-profile-service",
+    audience = "profile-information",
+    scope = "auth:activity:sessions";
+  const check = {
+    subject: "11111111-1111-4111-8111-111111111111",
+    revision: 1,
+    sessions: ["22222222-2222-4222-8222-222222222222"],
+    audience,
+    scope,
+  };
+  const time = Math.floor(Date.now() / 1000),
+    nonce = "x".repeat(43);
+  const digest = createHash("sha256")
+    .update(JSON.stringify(check))
+    .digest("hex");
+  const signature = createHmac("sha256", secret)
+    .update(
+      JSON.stringify([
+        2,
+        time,
+        id,
+        "POST",
+        "/internal/v2/auth/activity/sessions",
+        "",
+        nonce,
+        digest,
+        audience,
+        scope,
+      ]),
+    )
+    .digest("hex");
+  const activitySessions = jest.fn().mockResolvedValue([true]);
+  const provider = {
+    authenticateAccessTokenContext: jest.fn(),
+    authenticateChatAccessTokenContext: jest.fn(),
+    activitySessions,
+  };
+  const controller = await createController(provider, {
+    get: () => ({
+      [id]: {
+        protocolVersions: ["v2"],
+        keys: { [keyId]: secret },
+        audiences: [audience],
+        scopes: [scope],
+      },
+    }),
+  });
+  const run = (data = check, caller = id) =>
+    controller.activity(data, caller, keyId, String(time), nonce, signature);
+  await expect(run()).resolves.toMatchObject({ eligible: [true] });
+  await expect(run({ ...check, revision: 2 })).rejects.toThrow(
+    UnauthorizedException,
+  );
+  await expect(run(check, "realtime")).rejects.toThrow(ForbiddenException);
+  await expect(
+    run({ ...check, sessions: Array<string>(17).fill(check.sessions[0]) }),
+  ).rejects.toThrow();
+  expect(activitySessions).toHaveBeenCalledTimes(1);
+});

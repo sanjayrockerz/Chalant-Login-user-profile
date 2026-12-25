@@ -581,6 +581,29 @@ export class CanonicalAuthService {
     }
   }
 
+  // One statement checks exactly the supplied references, without refreshing a session.
+  async activitySessions(
+    subject: string,
+    revision: number,
+    sessions: string[],
+  ) {
+    const rows = await this.prisma.$queryRaw<{ id: string; active: boolean }[]>`
+      SELECT candidate.id::text AS id, EXISTS (
+        SELECT FROM public.identity_sessions i
+        WHERE i.id=candidate.id AND i.user_id=c.subject AND i.revoked_at IS NULL
+          AND i.expires_at>(clock_timestamp() AT TIME ZONE 'UTC')
+      ) AS active
+      FROM public.auth_lifecycle_current c CROSS JOIN unnest(${sessions}::uuid[]) WITH ORDINALITY candidate(id,ord)
+      WHERE c.subject=${subject}::uuid AND c.revision=${revision}::bigint AND c.eligible
+      ORDER BY candidate.ord`;
+    if (
+      rows.length !== sessions.length ||
+      rows.some((row, i) => row.id !== sessions[i])
+    )
+      throw new UnauthorizedException();
+    return rows.map((row) => row.active);
+  }
+
   /** Issues an Auth-signed credential scoped only to the anonymous Chat API. */
   async issueChatAccessToken(
     userId: string,

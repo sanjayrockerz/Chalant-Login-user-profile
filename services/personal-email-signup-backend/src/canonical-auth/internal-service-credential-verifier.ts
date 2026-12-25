@@ -127,6 +127,41 @@ export class InternalServiceCredentialVerifier {
     body: TokenValidationRequest,
     headers: InternalServiceV2RequestHeaders,
   ): Promise<InternalServiceCaller> {
+    return this.verifySigned(
+      { token: body.token, audience: body.audience, scope: body.scope },
+      headers,
+      VALIDATION_V2_PATH,
+    );
+  }
+
+  async verifyActivity(
+    body: ActivityCheck,
+    headers: InternalServiceV2RequestHeaders,
+  ) {
+    if (
+      headers.serviceId !== "user-profile-service" ||
+      body.audience !== "profile-information" ||
+      body.scope !== "auth:activity:sessions"
+    )
+      throw new ForbiddenException();
+    return this.verifySigned(
+      {
+        subject: body.subject,
+        revision: body.revision,
+        sessions: body.sessions,
+        audience: body.audience,
+        scope: body.scope,
+      },
+      headers,
+      "/internal/v2/auth/activity/sessions",
+    );
+  }
+
+  private async verifySigned(
+    body: TokenValidationRequest | ActivityCheck,
+    headers: InternalServiceV2RequestHeaders,
+    path: string,
+  ): Promise<InternalServiceCaller> {
     const clients = this.config.get("AUTH_INTROSPECTION_CLIENTS") as Record<
       string,
       IntrospectionClientConfiguration
@@ -169,18 +204,14 @@ export class InternalServiceCredentialVerifier {
       throw new UnauthorizedException("Invalid auth service credential");
     }
 
-    const canonicalBody = JSON.stringify({
-      token: body.token,
-      audience: body.audience,
-      scope: body.scope,
-    });
+    const canonicalBody = JSON.stringify(body);
     const bodyDigest = createHash("sha256").update(canonicalBody).digest("hex");
     const canonical = JSON.stringify([
       2,
       timestampSeconds,
       headers.serviceId,
       "POST",
-      VALIDATION_V2_PATH,
+      path,
       "",
       headers.nonce,
       bodyDigest,
@@ -219,4 +250,12 @@ export class InternalServiceCredentialVerifier {
       scope: body.scope,
     };
   }
+}
+
+export interface ActivityCheck {
+  subject: string;
+  revision: number;
+  sessions: string[];
+  audience: string;
+  scope: string;
 }
