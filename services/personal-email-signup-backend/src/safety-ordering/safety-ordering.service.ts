@@ -62,6 +62,7 @@ export interface AuthAccountMutation {
   operationId: string;
   subjectId: string;
   commandHash: string;
+  authorize?: (tx?: Prisma.TransactionClient) => Promise<boolean>;
   commit: (tx: Prisma.TransactionClient) => Promise<unknown>;
 }
 
@@ -164,15 +165,29 @@ export class SafetyOrderingService implements OnModuleInit {
       audience: "auth-safety-ordering",
       scope: "safety:operations:request",
     };
-    const operation = await this.createOrGet(caller, {
+    const command = {
       operationId: input.operationId,
-      type: "ACCOUNT_MUTATION",
+      type: "ACCOUNT_MUTATION" as const,
       subjects: [input.subjectId],
       commandHash: input.commandHash,
-    });
+    };
+    const operation = input.authorize
+      ? await this.createOperation(
+          caller,
+          command,
+          undefined,
+          undefined,
+          input.authorize,
+        )
+      : await this.createOrGet(caller, command);
     const resourceKey = `account:${input.subjectId.toLowerCase()}`;
     if (operation.state === "FINALIZED") {
       await this.advanceWaiters([resourceKey]);
+      if (
+        input.authorize &&
+        operation.failureCode === "PROTECTIVE_AUTHORIZATION_INVALID"
+      )
+        throw new ConflictException("Protective authorization is unavailable");
       const receipt = operation.sourceReceipt;
       if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) {
         throw new ServiceUnavailableException(
@@ -186,6 +201,20 @@ export class SafetyOrderingService implements OnModuleInit {
         );
       }
       return result as T;
+    }
+    if (input.authorize && !(await input.authorize())) {
+      await this.deny(
+        caller,
+        {
+          receiptId: input.operationId,
+          operationId: input.operationId,
+          resourceKeys: [resourceKey],
+          kind: "NO_PROTECTED_EFFECT",
+          committedAt: new Date().toISOString(),
+        },
+        "PROTECTIVE_AUTHORIZATION_INVALID",
+      );
+      throw new ConflictException("Protective authorization is unavailable");
     }
     if (operation.state !== "HELD" && operation.state !== "RECOVERY_REQUIRED") {
       throw new ConflictException(
@@ -351,6 +380,36 @@ export class SafetyOrderingService implements OnModuleInit {
       FROM rotated JOIN page USING (id)
       ORDER BY page.updated_at, page.created_at, page.id
     `;
+  }
+
+  private forwardEnabled() {
+    return (
+      process.env.NODE_ENV === "test" && process.env.UP43CR2_ENABLED === "true"
+    );
+  }
+
+  private async restricted(subjects: string[]) {
+    if (!this.forwardEnabled()) return false;
+    const [low, high] = subjects.map((s) => s.toLowerCase()).sort();
+    const [result] = await this.prisma.$queryRaw<
+      Array<{ restricted: boolean }>
+    >`
+      SELECT public.auth_pending_protective(${low}::uuid) OR public.auth_pending_protective(${high}::uuid)
+      OR EXISTS (SELECT 1 FROM safety_operations WHERE operation_type='BLOCK'
+        AND caller_service_id='profile-connections-service'
+        AND subjects @> ARRAY[${low}::uuid,${high}::uuid]
+        AND state IN ('REQUESTED','HELD','RECOVERY_REQUIRED','CHAT_PAIR_TERMINATED','SOURCE_COMMITTED')) AS restricted`;
+    return result?.restricted !== false;
+  }
+
+  async participation(caller: SafetyCaller, subjects: string[]) {
+    if (
+      !this.forwardEnabled() ||
+      caller.id !== "chat-backend-service" ||
+      caller.scope !== "safety:operations:chat:inspect"
+    )
+      throw new ForbiddenException();
+    return { subjects, allowed: !(await this.restricted(subjects)) };
   }
 
   async reserveMatch(caller: SafetyCaller, input: MatchReservationDto) {
@@ -541,6 +600,7 @@ export class SafetyOrderingService implements OnModuleInit {
     });
     if (
       accounts.size !== 2 ||
+      (await this.restricted(subjects)) ||
       subjects.some(
         (subject) =>
           accounts.get(subject)?.accountStatus !== "ACTIVE" ||
@@ -793,6 +853,14 @@ export class SafetyOrderingService implements OnModuleInit {
         string,
         unknown
       > | null;
+      if (evidence.state === "RETIRED_UNCERTAIN") {
+        return {
+          operationId: operation.operationId,
+          state: evidence.state,
+          permitIssued: false,
+          failureCode: "DISCLOSURE_RETIRED_UNCERTAIN",
+        };
+      }
       if (
         evidence.state === "HANDOFF_COMPLETED" ||
         evidence.state === "ABORTED_NO_DISPATCH"
@@ -930,6 +998,7 @@ export class SafetyOrderingService implements OnModuleInit {
     );
     if (
       accounts.size !== 2 ||
+      (await this.restricted(participantSubjects)) ||
       participantSubjects.some(
         (subject) =>
           accounts.get(subject)?.accountStatus !== "ACTIVE" ||
@@ -1185,15 +1254,32 @@ export class SafetyOrderingService implements OnModuleInit {
       unknown
     > | null;
     const receipt = evidence.receipt;
+    const retired = evidence.state === "RETIRED_UNCERTAIN";
     if (
-      evidence.state !== "HANDOFF_COMPLETED" ||
+      retired &&
+      (!this.forwardEnabled() ||
+        !isRecord(receipt) ||
+        receipt.receiptId !== operationId + ":retired" ||
+        receipt.dispatchOwnerId !== evidence.dispatchOwnerId ||
+        receipt.payloadHash !== evidence.dispatchPayloadHash ||
+        receipt.byteLength !== evidence.dispatchByteLength ||
+        evidence.handoffCompletedAt !== null ||
+        !evidence.dispatchPreparedAt ||
+        receipt.receiptVersion !== undefined)
+    )
+      throw new ConflictException("Missing forward retirement binding");
+    if (
+      (!retired && evidence.state !== "HANDOFF_COMPLETED") ||
       evidence.operationId !== operationId ||
       evidence.roomId !== metadata?.roomId ||
       evidence.requesterSubject !== metadata?.requesterSubject ||
       !isRecord(receipt) ||
       !this.sameJson(receipt, submittedReceipt) ||
       !this.validDisclosureDispatchEvidence(submittedReceipt) ||
-      receipt.kind !== "CHAT_DISCLOSURE_HANDOFF_COMPLETED" ||
+      receipt.kind !==
+        (retired
+          ? "CHAT_DISCLOSURE_RETIRED_UNCERTAIN"
+          : "CHAT_DISCLOSURE_HANDOFF_COMPLETED") ||
       receipt.operationId !== operationId ||
       receipt.requestHash !== operation.requestHash ||
       receipt.roomId !== metadata?.roomId ||
@@ -1722,6 +1808,7 @@ export class SafetyOrderingService implements OnModuleInit {
     },
     requestMetadata?: Record<string, unknown>,
     exactResourceKeys?: string[],
+    accept?: (tx: Prisma.TransactionClient) => Promise<boolean>,
   ) {
     const type = input.type;
 
@@ -1825,6 +1912,11 @@ export class SafetyOrderingService implements OnModuleInit {
           where: { id: input.operationId },
           data: { waiterTickets },
         });
+        // A crash after allocating a waiter must leave a recoverable authorization.
+        if (accept && !(await accept(tx)))
+          throw new ConflictException(
+            "Protective authorization is unavailable",
+          );
         created = true;
       },
       {

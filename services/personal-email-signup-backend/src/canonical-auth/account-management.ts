@@ -50,6 +50,7 @@ type Action =
   | "CANCEL_DELETION"
   | "FINALIZE_DELETION";
 type Decision = {
+  operationId?: string;
   denied?: string;
   terminalOperationId?: string;
   revision?: number;
@@ -66,6 +67,19 @@ type Due = {
 function sha(value: string) {
   return createHash("sha256").update(value).digest("hex");
 }
+function protectiveEnabled() {
+  return (
+    process.env.NODE_ENV === "test" && process.env.UP43CR2_ENABLED === "true"
+  );
+}
+type ProtectiveJob = {
+  operation_id: string;
+  subject: string;
+  action: "DEACTIVATE" | "REQUEST_DELETION";
+  disposition: string | null;
+  command_hash: string;
+  status: string;
+};
 function requireEnabled() {
   if (!enabled()) throw new NotFoundException();
 }
@@ -127,13 +141,22 @@ export class AccountManagementService implements OnModuleInit, OnModuleDestroy {
     await this.limit("login:" + sha(email.trim().toLowerCase()), 10);
     const proof = await this.auth.verifyManagementCredentials(email, password);
     const managementToken = randomBytes(32).toString("base64url");
+    const seconds =
+      protectiveEnabled() &&
+      process.env.UP43CR2_SHORT_MANAGEMENT_SESSION === "true"
+        ? 8
+        : ttl;
     const session: Session = {
       ...proof,
       audience: AUDIENCE,
-      expires: Math.floor(Date.now() / 1000) + ttl,
+      expires: Math.floor(Date.now() / 1000) + seconds,
     };
-    await this.redis.set(AUDIENCE + ":" + sha(managementToken), session, ttl);
-    return { managementToken, expiresIn: ttl };
+    await this.redis.set(
+      AUDIENCE + ":" + sha(managementToken),
+      session,
+      seconds,
+    );
+    return { managementToken, expiresIn: seconds };
   }
 
   private async session(header?: string) {
@@ -284,23 +307,66 @@ export class AccountManagementService implements OnModuleInit, OnModuleDestroy {
     ]);
     // SOC reads result.version before result.revision. The event's contract
     // version must never be persisted as the source revision.
-    const outcome = await this.safety.runAccountMutation<{
-      revision: number | null;
-      decision: Decision;
-    }>({
-      operationId,
-      subjectId: subject,
-      commandHash,
-      commit: async (tx) => {
-        const [row] = await tx.$queryRaw<Array<{ result: Decision }>>`
+    let acceptedProtective = false;
+    const outcome = await this.safety
+      .runAccountMutation<{
+        revision: number | null;
+        decision: Decision;
+      }>({
+        operationId,
+        subjectId: subject,
+        commandHash,
+        ...(protectiveEnabled() &&
+        (action === "DEACTIVATE" || action === "REQUEST_DELETION")
+          ? {
+              authorize: async (transaction) => {
+                const [row] = await (transaction ?? this.writer).$queryRaw<
+                  Array<{ allowed: boolean }>
+                >`
+              SELECT public.auth_protective_accept(${operationId}::uuid,${subject}::uuid,${action}::text,
+                ${disposition}::text,${commandHash}::text,${session?.credential ?? null}::text,
+                ${session?.expires ?? null}::bigint) AS allowed`;
+                acceptedProtective = row?.allowed === true;
+                return acceptedProtective;
+              },
+            }
+          : {}),
+        commit: async (tx) => {
+          const [row] =
+            protectiveEnabled() &&
+            (action === "DEACTIVATE" || action === "REQUEST_DELETION")
+              ? await tx.$queryRaw<Array<{ result: Decision }>>`
+              SELECT public.auth_protective_apply(${operationId}::uuid,${subject}::uuid,${action}::text,
+                ${disposition}::text,${commandHash}::text) AS result`
+              : await tx.$queryRaw<Array<{ result: Decision }>>`
           SELECT public.auth_lifecycle_apply(${subject}::uuid,${disposition ? action + "/" + disposition : action}::text,${requestId}::uuid,
             ${challengeId}::uuid,${tokenHash}::text,${session?.credential ?? null}::text,
             ${session?.expires ?? null}::bigint) AS result`;
-        if (!row?.result)
-          throw new ServiceUnavailableException("Missing lifecycle decision");
-        return { revision: row.result.revision ?? null, decision: row.result };
-      },
-    });
+          if (!row?.result)
+            throw new ServiceUnavailableException("Missing lifecycle decision");
+          return {
+            revision: row.result.revision ?? null,
+            decision: row.result,
+          };
+        },
+      })
+      .catch((error: unknown) => {
+        if (
+          acceptedProtective &&
+          error instanceof ConflictException &&
+          error.message ===
+            "Account mutation is durably waiting for its SOC resource"
+        ) {
+          return {
+            revision: null,
+            decision: {
+              state: "PROTECTIVE_ACTION_PENDING",
+              operationId,
+            } as Decision,
+          };
+        }
+        throw error;
+      });
     return outcome.decision;
   }
 
@@ -363,7 +429,43 @@ export class AccountManagementService implements OnModuleInit, OnModuleDestroy {
     await this.running;
   }
 
+  async recoverProtective() {
+    if (!protectiveEnabled()) return;
+    const jobs = await this.writer.$queryRaw<
+      ProtectiveJob[]
+    >`SELECT * FROM public.auth_protective_due(10)`;
+    for (const job of jobs) {
+      if (this.stopping) return;
+      try {
+        await this.decide(
+          job.subject,
+          job.operation_id,
+          job.action,
+          null,
+          null,
+          null,
+          null,
+          job.disposition,
+        );
+      } catch {
+        this.logger.warn("Protective action deferred to durable retry");
+      }
+    }
+  }
+
+  async withdrawProtective(header: string, operationId: string) {
+    if (!protectiveEnabled()) throw new NotFoundException();
+    const session = await this.session(header);
+    const [row] = await this.writer.$queryRaw<Array<{ withdrawn: boolean }>>`
+      SELECT public.auth_protective_withdraw(${uuid(operationId)}::uuid,${session.subject}::uuid,
+        ${session.credential}::text,${session.expires}::bigint) AS withdrawn`;
+    if (!row?.withdrawn)
+      throw new ConflictException("Protective action unavailable");
+    return { withdrawn: true };
+  }
+
   async finalizeDue() {
+    if (protectiveEnabled()) await this.recoverProtective();
     if (!enabled() || this.config.get("AUTH_ACCOUNT_DELETION_ENABLED") !== true)
       return;
     const due = await this.writer.$queryRaw<
@@ -414,6 +516,18 @@ export class AccountManagementController {
   @HttpCode(200)
   challenge(@Headers("authorization") auth: string, @Body() body: unknown) {
     return this.service.challenge(auth, body);
+  }
+
+  @Post("withdraw-protective")
+  @HttpCode(200)
+  withdrawProtective(
+    @Headers("authorization") auth: string,
+    @Body() body: unknown,
+  ) {
+    return this.service.withdrawProtective(
+      auth,
+      uuid(fields(body, ["operationId"]).operationId),
+    );
   }
 
   @Post("deactivate")

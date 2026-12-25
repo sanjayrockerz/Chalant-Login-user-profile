@@ -183,6 +183,14 @@ export class SafetyReceiptDto {
   occurredAt?: string;
 }
 
+export class ParticipationDto {
+  @IsArray()
+  @ArrayMinSize(2)
+  @ArrayMaxSize(2)
+  @IsUUID(undefined, { each: true })
+  subjects!: string[];
+}
+
 export class DisclosureHandoffReceiptDto {
   @IsOptional()
   @IsIn([2])
@@ -207,7 +215,10 @@ export class DisclosureHandoffReceiptDto {
   receiptId!: string;
 
   @IsString()
-  @IsIn(["CHAT_DISCLOSURE_HANDOFF_COMPLETED"])
+  @IsIn([
+    "CHAT_DISCLOSURE_HANDOFF_COMPLETED",
+    "CHAT_DISCLOSURE_RETIRED_UNCERTAIN",
+  ])
   kind!: string;
 
   @IsUUID()

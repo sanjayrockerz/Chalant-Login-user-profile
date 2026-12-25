@@ -14,6 +14,7 @@ import {
 } from "@nestjs/common";
 import {
   CreateSafetyOperationDto,
+  ParticipationDto,
   DisclosureHandoffReceiptDto,
   DisclosureReservationDto,
   MatchReservationDto,
@@ -172,6 +173,22 @@ export class SafetyOrderingController {
       "safety:operations:inspect",
     );
     return this.safety.getOperation(operationId, caller);
+  }
+
+  @Post("participation")
+  @HttpCode(HttpStatus.OK)
+  async participation(
+    @Body() body: ParticipationDto,
+    @Headers() headers: Record<string, string | string[] | undefined>,
+  ) {
+    const caller = await this.authorize(
+      "POST",
+      BASE_PATH + "/participation",
+      body,
+      headers,
+      "safety:operations:chat:inspect",
+    );
+    return this.safety.participation(caller, body.subjects);
   }
 
   @Get(":operationId/chat-verification")

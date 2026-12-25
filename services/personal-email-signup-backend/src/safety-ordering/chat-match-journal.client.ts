@@ -308,6 +308,7 @@ export class ChatMatchJournalClient {
         "COMMITTED",
         "ABORTED",
         "HANDOFF_COMPLETED",
+        "RETIRED_UNCERTAIN",
         "ABORTED_NO_DISPATCH",
       ].includes(result.state)
     ) {

@@ -171,6 +171,57 @@ describe("restricted account management", () => {
     ]);
     expect(x.deletion.requestDeletion).not.toHaveBeenCalled();
   });
+  function sqlCall(mock: jest.Mock, index: number) {
+    const calls = mock.mock.calls as unknown as Array<
+      [TemplateStringsArray, ...unknown[]]
+    >;
+    return calls[index][0].join("");
+  }
+  it("reports accepted protective intent as pending while its resource is held", async () => {
+    const x = setup();
+    process.env.NODE_ENV = "test";
+    process.env.UP43CR2_ENABLED = "true";
+    const operationId = randomUUID();
+    x.runAccountMutation.mockImplementationOnce(async (input: unknown) => {
+      const { authorize } = input as { authorize: () => Promise<boolean> };
+      expect(await authorize()).toBe(true);
+      throw new ConflictException(
+        "Account mutation is durably waiting for its SOC resource",
+      );
+    });
+    await expect(
+      x.service.change("DEACTIVATE", header, operationId, { confirm: true }),
+    ).resolves.toEqual({ state: "PROTECTIVE_ACTION_PENDING", operationId });
+    expect(x.query).not.toHaveBeenCalled();
+    expect(sqlCall(x.writer.$queryRaw, 0)).toContain("auth_protective_accept");
+  });
+  it("uses the scoped protective apply path only under the test gate", async () => {
+    const x = setup();
+    process.env.NODE_ENV = "test";
+    process.env.UP43CR2_ENABLED = "true";
+    await x.service.change("REQUEST_DELETION", header, randomUUID(), {
+      confirm: true,
+      disposition: "PUBLIC_CONTRIBUTIONS_ANONYMIZE",
+    });
+    expect(sqlCall(x.query, 0)).toContain("auth_protective_apply");
+    process.env.NODE_ENV = "development";
+    await x.service.change("DEACTIVATE", header, randomUUID(), {
+      confirm: true,
+    });
+    expect(sqlCall(x.query, 1)).toContain("auth_lifecycle_apply");
+  });
+  it("requires the authenticated subject for withdrawal", async () => {
+    const x = setup();
+    process.env.NODE_ENV = "test";
+    process.env.UP43CR2_ENABLED = "true";
+    x.writer.$queryRaw.mockResolvedValue([{ withdrawn: true }]);
+    await expect(
+      x.service.withdrawProtective(header, randomUUID()),
+    ).resolves.toEqual({ withdrawn: true });
+    expect(sqlCall(x.writer.$queryRaw, 0)).toContain(
+      "auth_protective_withdraw",
+    );
+  });
   it("delivers only through the local sink and keeps raw secrets out of the SOC command and SQL", async () => {
     const x = setup();
     const result = await x.service.challenge(header, { requestId });
