@@ -254,12 +254,18 @@ describe("CanonicalAuthService canonical access token validation", () => {
   const sessionId = "00000000-0000-4000-8000-000000000012";
   const expiry = Math.floor(Date.now() / 1000) + 300;
 
+  const row = {
+    id: subject,
+    sessionId,
+    expiresAt: new Date((expiry + 300) * 1000),
+    username: "canonical_user",
+    email: "canonical@example.test",
+    isVerified: true,
+    accountStatus: UserAccountStatus.ACTIVE as UserAccountStatus,
+  };
+
   async function createValidationService(
-    overrides: {
-      verify?: jest.Mock;
-      findSession?: jest.Mock;
-      findUser?: jest.Mock;
-    } = {},
+    overrides: { verify?: jest.Mock } = {},
   ) {
     const jwt = {
       verify:
@@ -272,29 +278,20 @@ describe("CanonicalAuthService canonical access token validation", () => {
         }),
     };
     const prisma = {
-      $queryRaw: jest.fn().mockResolvedValue([{ restricted: false }]),
+      $queryRaw: jest.fn((sql: TemplateStringsArray, ...values: unknown[]) => {
+        const statement = sql.join("?");
+        if (statement.includes("public.auth_lifecycle_current")) {
+          expect(values).toContain(sessionId);
+          expect(values).toContain(subject);
+          return Promise.resolve([{ restricted: false }]);
+        }
+        expect(statement).toContain('JOIN public."User"');
+        expect(statement).toContain("s.revoked_at IS NULL");
+        expect(values).toEqual([sessionId, subject]);
+        return Promise.resolve([row]);
+      }),
       accountDeletionTombstone: {
         findUnique: jest.fn().mockResolvedValue(null),
-      },
-      identitySession: {
-        findUnique:
-          overrides.findSession ??
-          jest.fn().mockResolvedValue({
-            userId: subject,
-            expiresAt: new Date((expiry + 300) * 1000),
-            revokedAt: null,
-          }),
-      },
-      user: {
-        findUnique:
-          overrides.findUser ??
-          jest.fn().mockResolvedValue({
-            id: subject,
-            username: "canonical_user",
-            email: "canonical@example.test",
-            isVerified: true,
-            accountStatus: UserAccountStatus.ACTIVE,
-          }),
       },
     };
     const service = await createAuthService({ prisma, jwt });
@@ -302,7 +299,7 @@ describe("CanonicalAuthService canonical access token validation", () => {
   }
 
   it("pins verification to the canonical HS256 issuer and audience and returns expiry", async () => {
-    const { service, jwt } = await createValidationService();
+    const { service, jwt, prisma } = await createValidationService();
 
     const context = await service.authenticateAccessTokenContext("signed.jwt");
 
@@ -311,8 +308,19 @@ describe("CanonicalAuthService canonical access token validation", () => {
       audience: "r3-api",
       algorithms: ["HS256"],
     });
-    expect(context).toMatchObject({
-      principal: { subject },
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(prisma.accountDeletionTombstone.findUnique).toHaveBeenCalledWith({
+      where: { authSubject: subject },
+      select: { authSubject: true },
+    });
+    expect(context).toEqual({
+      principal: {
+        subject,
+        username: row.username,
+        email: row.email,
+        emailVerified: true,
+        accountStatus: UserAccountStatus.ACTIVE,
+      },
       sessionId,
       accessTokenExpiresAt: expiry,
     });
@@ -332,29 +340,89 @@ describe("CanonicalAuthService canonical access token validation", () => {
     ).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
-  it("rejects revoked sessions", async () => {
-    const { service } = await createValidationService({
-      findSession: jest.fn().mockResolvedValue({
-        userId: subject,
-        expiresAt: new Date((expiry + 300) * 1000),
-        revokedAt: new Date(),
+  it.each([
+    ["missing or revoked session", []],
+    ["duplicate", [row, row]],
+    ["wrong subject", [{ ...row, id: sessionId }]],
+    ["wrong session", [{ ...row, sessionId: subject }]],
+    ["expired session", [{ ...row, expiresAt: new Date(0) }]],
+    ["unverified", [{ ...row, isVerified: false }]],
+    ["suspended", [{ ...row, accountStatus: UserAccountStatus.SUSPENDED }]],
+    ["disabled", [{ ...row, accountStatus: UserAccountStatus.DISABLED }]],
+  ] as const)("rejects %s at the joined observation", async (_fault, rows) => {
+    const { service, prisma } = await createValidationService();
+    prisma.$queryRaw.mockResolvedValueOnce([...rows]);
+    await expect(
+      service.authenticateAccessTokenContext("signed.jwt"),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(prisma.accountDeletionTombstone.findUnique).not.toHaveBeenCalled();
+  });
+
+  it("rejects tombstones and restrictive or missing closing evidence", async () => {
+    const { service, prisma } = await createValidationService();
+    prisma.accountDeletionTombstone.findUnique.mockResolvedValueOnce({
+      authSubject: subject,
+    });
+    await expect(
+      service.authenticateAccessTokenContext("signed.jwt"),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+    for (const closing of [[{ restricted: true }], []]) {
+      prisma.$queryRaw
+        .mockResolvedValueOnce([row])
+        .mockResolvedValueOnce(closing);
+      await expect(
+        service.authenticateAccessTokenContext("signed.jwt"),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+    }
+    await expect(
+      service.authenticateAccessTokenContext("signed.jwt"),
+    ).resolves.toMatchObject({ sessionId });
+  });
+
+  it("fails closed if the token expires while checking lifecycle", async () => {
+    const { service, prisma } = await createValidationService();
+    const clock = jest.spyOn(Date, "now");
+    try {
+      prisma.$queryRaw
+        .mockResolvedValueOnce([row])
+        .mockImplementationOnce(() => {
+          clock.mockReturnValue(expiry * 1000);
+          return Promise.resolve([{ restricted: false }]);
+        });
+      await expect(
+        service.authenticateAccessTokenContext("signed.jwt"),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("rejects a malformed subject before database access", async () => {
+    const { service, prisma } = await createValidationService({
+      verify: jest.fn().mockReturnValue({
+        sub: "malformed",
+        sid: sessionId,
+        typ: "canonical-access",
+        exp: expiry,
       }),
     });
-
     await expect(
-      service.authenticateAccessTokenContext("revoked.jwt"),
+      service.authenticateAccessTokenContext("signed.jwt"),
     ).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(prisma.$queryRaw).not.toHaveBeenCalled();
   });
 
-  it("fails closed as temporarily unavailable when session authority cannot be reached", async () => {
-    const { service } = await createValidationService({
-      findSession: jest.fn().mockRejectedValue(new Error("database offline")),
-    });
-
-    await expect(
-      service.authenticateAccessTokenContext("valid.jwt"),
-    ).rejects.toBeInstanceOf(ServiceUnavailableException);
-  });
+  it.each(["joined", "closing"])(
+    "preserves unavailability on a %s database timeout",
+    async (phase) => {
+      const { service, prisma } = await createValidationService();
+      if (phase === "closing") prisma.$queryRaw.mockResolvedValueOnce([row]);
+      prisma.$queryRaw.mockRejectedValueOnce(new Error("database timeout"));
+      await expect(
+        service.authenticateAccessTokenContext("signed.jwt"),
+      ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    },
+  );
 });
 
 describe("CanonicalAuthService Chat-scoped access tokens", () => {

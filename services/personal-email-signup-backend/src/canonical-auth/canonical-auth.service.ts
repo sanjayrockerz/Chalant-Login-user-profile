@@ -38,6 +38,14 @@ import {
 
 import { enabled } from "./lifecycle-transport";
 
+type PrincipalRow = {
+  id: string;
+  username: string;
+  email: string;
+  isVerified: boolean;
+  accountStatus: UserAccountStatus;
+};
+
 const ACCESS_TOKEN_TYPE = "canonical-access";
 const ISSUER = "r3-canonical-identity";
 const AUDIENCE = "r3-api";
@@ -551,20 +559,37 @@ export class CanonicalAuthService {
     }
 
     try {
-      const session = await this.prisma.identitySession.findUnique({
-        where: { id: payload.sid },
-        select: { userId: true, expiresAt: true, revokedAt: true },
-      });
+      // Observe session and account together on the Auth primary. Keep the
+      // independent tombstone and closing live-session/lifecycle checks below.
+      const rows = await this.prisma.$queryRaw<
+        Array<PrincipalRow & { sessionId: string; expiresAt: Date }>
+      >`
+        SELECT u.id, u.username, u.email, u."isVerified", u."accountStatus",
+               s.id AS "sessionId", s.expires_at AS "expiresAt"
+        FROM public.identity_sessions AS s
+        JOIN public."User" AS u ON u.id = s.user_id
+        WHERE s.id = ${payload.sid}::uuid AND s.user_id = ${subject}::uuid
+          AND s.revoked_at IS NULL
+      `;
+      const user = rows[0];
       if (
-        !session ||
-        session.userId !== subject ||
-        session.revokedAt ||
-        session.expiresAt <= new Date()
+        rows.length !== 1 ||
+        user.id !== subject ||
+        user.sessionId !== payload.sid ||
+        !(user.expiresAt > new Date())
       ) {
         throw new UnauthorizedException("Invalid access token");
       }
+      if (
+        user.isVerified !== true ||
+        user.accountStatus !== UserAccountStatus.ACTIVE
+      )
+        throw new UnauthorizedException("Account is not active");
+      await this.assertSubjectNotDeletionRestricted(subject, payload.sid);
+      if (payload.exp <= Math.floor(Date.now() / 1000))
+        throw new UnauthorizedException("Invalid access token");
       return {
-        principal: await this.getPrincipal(subject, payload.sid),
+        principal: this.toPrincipal(user),
         sessionId: payload.sid,
         accessTokenExpiresAt: payload.exp,
       };
@@ -1110,13 +1135,7 @@ export class CanonicalAuthService {
     accountStatus: true,
   } as const;
 
-  private toPrincipal(user: {
-    id: string;
-    username: string;
-    email: string;
-    isVerified: boolean;
-    accountStatus: UserAccountStatus;
-  }): CanonicalPrincipal {
+  private toPrincipal(user: PrincipalRow): CanonicalPrincipal {
     return {
       subject: toCanonicalUserId(user.id),
       username: user.username,
