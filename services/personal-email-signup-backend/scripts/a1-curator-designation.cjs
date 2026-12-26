@@ -190,6 +190,8 @@ async function main() {
   assert.equal((await service.ensure(input)).outcome, "PENDING");
   certify = (i) => ({ ...approved(i), decision: "DENIED" });
   assert.equal((await service.ensure(input)).outcome, "DENIED");
+  certify = (i) => ({ ...approved(i), decision: "DENIED", expiresAt: 0 });
+  assert.equal((await service.ensure(input)).outcome, "DENIED");
   assert.equal((await counts(user)).facts, 0);
   certify = approved;
   const unverified = await subject(false);

@@ -107,6 +107,10 @@ export class CuratorDesignationService {
     if (!check) return { failure: "PENDING" as const };
     if (!fields.every((k) => check[k] === intent[k]))
       return { failure: "CONFLICT" as const };
+    // Community uses zero validity for a non-cacheable explicit refusal.
+    // Never interpret a missing or expired approval as a refusal or grant.
+    if (check.decision === "DENIED" && check.expiresAt === 0)
+      return { failure: "DENIED" as const };
     if (
       !Number.isSafeInteger(check.expiresAt) ||
       Math.min(check.expiresAt, deadline) <= Date.now()
