@@ -157,8 +157,33 @@ export class InternalServiceCredentialVerifier {
     );
   }
 
+  async verifyCuratorTransition(
+    body: CuratorTransitionRequest,
+    headers: InternalServiceV2RequestHeaders,
+  ) {
+    if (
+      body.audience !== "auth-curator-designation" ||
+      body.scope !== "auth:curator:ensure"
+    )
+      throw new ForbiddenException();
+    return this.verifySigned(
+      {
+        origin: body.origin,
+        decisionId: body.decisionId,
+        revision: body.revision,
+        scopeId: body.scopeId,
+        authSubject: body.authSubject,
+        deadline: body.deadline,
+        audience: body.audience,
+        scope: body.scope,
+      },
+      headers,
+      "/internal/v2/auth/curator/ensure",
+    );
+  }
+
   private async verifySigned(
-    body: TokenValidationRequest | ActivityCheck,
+    body: TokenValidationRequest | ActivityCheck | CuratorTransitionRequest,
     headers: InternalServiceV2RequestHeaders,
     path: string,
   ): Promise<InternalServiceCaller> {
@@ -256,6 +281,17 @@ export interface ActivityCheck {
   subject: string;
   revision: number;
   sessions: string[];
+  audience: string;
+  scope: string;
+}
+
+export interface CuratorTransitionRequest {
+  origin: "COMMUNITY" | "CHALANT";
+  decisionId: string;
+  revision: string;
+  scopeId: string;
+  authSubject: string;
+  deadline: number;
   audience: string;
   scope: string;
 }
