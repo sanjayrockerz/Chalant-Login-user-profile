@@ -6,12 +6,16 @@ import {
   HttpCode,
   HttpStatus,
   Post,
+  Req,
 } from "@nestjs/common";
+import type { Request } from "express";
+import { verifiedWorkload, requireLiveRead } from "./auth-workload";
 import { CanonicalAuthService } from "./canonical-auth.service";
 import {
   ActivityCheck,
   InternalServiceCredentialVerifier,
   TokenValidationRequest,
+  TokenValidationRequestV2,
 } from "./internal-service-credential-verifier";
 
 @Controller("internal")
@@ -64,12 +68,13 @@ export class InternalTokenValidationController {
   @Post("v2/auth/token/validate")
   @HttpCode(HttpStatus.OK)
   async validateV2(
-    @Body() body: TokenValidationRequest,
+    @Body() body: TokenValidationRequestV2,
     @Headers("x-auth-service-id") serviceId: string,
     @Headers("x-auth-key-id") keyId: string,
     @Headers("x-auth-timestamp") timestamp: string,
     @Headers("x-auth-nonce") nonce: string,
     @Headers("x-auth-signature") signature: string,
+    @Req() request?: Request,
   ) {
     if (
       !body ||
@@ -80,7 +85,7 @@ export class InternalTokenValidationController {
       typeof body.audience !== "string" ||
       typeof body.scope !== "string" ||
       Object.keys(body).some(
-        (key) => !["token", "audience", "scope"].includes(key),
+        (key) => !["token", "audience", "scope", "workload"].includes(key),
       )
     ) {
       throw new BadRequestException("Invalid token validation request");
@@ -93,10 +98,16 @@ export class InternalTokenValidationController {
       nonce,
       signature,
     });
+    const workload = verifiedWorkload(
+      { surface: "token-v2", caller: service },
+      body.workload,
+      request,
+    );
     const verified =
       body.audience === "chat-backend"
         ? await this.auth.authenticateChatAccessTokenContext(body.token)
         : await this.auth.authenticateAccessTokenContext(body.token);
+    requireLiveRead(workload, request);
 
     return {
       contractVersion: 2 as const,

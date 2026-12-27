@@ -141,7 +141,7 @@ export async function receive(
   purpose: string,
   input: unknown,
   claim: (nonce: string) => Promise<boolean>,
-  execute: (body: unknown) => Promise<unknown>,
+  execute: (body: unknown, verifiedSender: string) => Promise<unknown>,
 ) {
   if (!enabled() || !Object.prototype.hasOwnProperty.call(routes, purpose))
     throw new NotFoundException();
@@ -167,7 +167,7 @@ export async function receive(
     purpose + ".ack",
     to,
     from,
-    await execute(envelope.body),
+    await execute(envelope.body, envelope.from),
     digest(envelope),
     ring,
   );

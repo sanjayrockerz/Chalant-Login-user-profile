@@ -8,6 +8,7 @@ import {
   NotFoundException,
   Optional,
 } from "@nestjs/common";
+import { isUUID } from "class-validator";
 import { JwtService } from "@nestjs/jwt";
 import { Prisma, UserAccountStatus } from "@prisma/client";
 import { createHash, randomBytes, randomUUID } from "crypto";
@@ -37,6 +38,7 @@ import {
 } from "./auth-lifecycle-event";
 
 import { enabled } from "./lifecycle-transport";
+import { localWorkload } from "./auth-workload";
 
 type PrincipalRow = {
   id: string;
@@ -373,6 +375,7 @@ export class CanonicalAuthService {
     }
 
     const principal = this.toPrincipal(user);
+    localWorkload("ACCOUNT_LOGIN");
     const tokens = await this.issueSession(
       principal,
       user.passwordCredential?.passwordHash ?? user.password,
@@ -519,6 +522,7 @@ export class CanonicalAuthService {
 
   async authenticateAccessTokenContext(
     token: string,
+    operation?: "INDEPENDENT_AUTH_CHECK",
   ): Promise<AuthenticatedSessionContext> {
     let payload: {
       sub?: string;
@@ -585,6 +589,7 @@ export class CanonicalAuthService {
         user.accountStatus !== UserAccountStatus.ACTIVE
       )
         throw new UnauthorizedException("Account is not active");
+      if (operation === "INDEPENDENT_AUTH_CHECK") localWorkload(operation);
       await this.assertSubjectNotDeletionRestricted(subject, payload.sid);
       if (payload.exp <= Math.floor(Date.now() / 1000))
         throw new UnauthorizedException("Invalid access token");
@@ -1172,6 +1177,12 @@ export class CanonicalAuthService {
         ]),
       )
       .digest("hex");
+    if (
+      (mutationKind === "revoke-session" && isUUID(mutationKey)) ||
+      mutationKind === "revoke-all-sessions" ||
+      mutationKind === "logout-session"
+    )
+      localWorkload("SESSION_REVOCATION");
     return this.safetyOrdering.runAccountMutation({
       operationId,
       subjectId: toCanonicalUserId(subjectId),

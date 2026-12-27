@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Post,
   Req,
+  SetMetadata,
   UseGuards,
   Delete,
   Param,
@@ -14,7 +15,7 @@ import {
   ValidationPipe,
 } from "@nestjs/common";
 import { IsEmail, IsString, MaxLength, MinLength } from "class-validator";
-import { JwtAuthGuard } from "../auth/jwt-auth.guard";
+import { INDEPENDENT_CHECK, JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { CanonicalAuthService } from "./canonical-auth.service";
 import {
   PasswordLoginInput,
@@ -114,6 +115,7 @@ export class CanonicalAuthController {
   }
 
   @Get("me")
+  @SetMetadata(INDEPENDENT_CHECK, true)
   @UseGuards(JwtAuthGuard)
   me(@Req() request: RequestWithPrincipal) {
     return { user: request.user };

@@ -8,8 +8,11 @@ import {
   Injectable,
   Logger,
   Post,
+  Req,
   ServiceUnavailableException,
 } from "@nestjs/common";
+import type { Request } from "express";
+import { verifiedWorkload, requireLiveRead } from "./auth-workload";
 import { Pool } from "pg";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
@@ -292,7 +295,12 @@ export class LifecycleDelivery {
     if (r.rowCount !== 1) metrics.increment("nonceReplays");
     return r.rowCount === 1;
   }
-  async query(purpose: string, input: unknown) {
+  async query(
+    purpose: string,
+    input: unknown,
+    verifiedSender?: string,
+    request?: Request,
+  ) {
     const db = this.pool();
     if (
       purpose === "community-disposition" &&
@@ -341,12 +349,17 @@ export class LifecycleDelivery {
     }
     if (
       purpose === "current" &&
-      shape(input, "subjects") &&
+      (shape(input, "subjects") || shape(input, "subjects,workload")) &&
       Array.isArray(input.subjects) &&
       input.subjects.length > 0 &&
       input.subjects.length <= 100 &&
       input.subjects.every(uuid)
     ) {
+      const workload = verifiedWorkload(
+        { surface: "lifecycle-current", caller: verifiedSender },
+        input.workload,
+        request,
+      );
       metrics.increment("eligibilityCalls");
       metrics.increment("eligibilitySubjects", input.subjects.length);
       const started = performance.now();
@@ -355,6 +368,7 @@ export class LifecycleDelivery {
           "SELECT subject,revision::float8 AS revision,eligible FROM public.auth_lifecycle_current WHERE subject=ANY($1::uuid[]) ORDER BY subject",
           [input.subjects],
         );
+        requireLiveRead(workload, request);
         metrics.record(
           "auth_eligibility_database",
           performance.now() - started,
@@ -412,13 +426,13 @@ export class LifecycleDelivery {
 @Controller("internal/account-lifecycle/v3")
 export class LifecycleAuthorityController {
   constructor(private readonly delivery: LifecycleDelivery) {}
-  private handle(p: string, input: unknown) {
+  private handle(p: string, input: unknown, request?: Request) {
     const started = performance.now();
     return receive(
       p,
       input,
       (id) => this.delivery.claim(id),
-      (b) => this.delivery.query(p, b),
+      (b, sender) => this.delivery.query(p, b, sender, request),
     ).finally(() =>
       metrics.record("request_acceptance", performance.now() - started),
     );
@@ -431,8 +445,11 @@ export class LifecycleAuthorityController {
   @Post("message-storage") @HttpCode(200) storage(@Body() input: unknown) {
     return this.handle("message-storage", input);
   }
-  @Post("current") @HttpCode(200) current(@Body() input: unknown) {
-    return this.handle("current", input);
+  @Post("current") @HttpCode(200) current(
+    @Body() input: unknown,
+    @Req() request?: Request,
+  ) {
+    return this.handle("current", input, request);
   }
   @Post("journal") @HttpCode(200) journal(@Body() input: unknown) {
     return this.handle("journal", input);

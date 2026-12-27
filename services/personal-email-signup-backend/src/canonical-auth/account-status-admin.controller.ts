@@ -15,6 +15,7 @@ import { UserAccountStatus } from "@prisma/client";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { RequestWithPrincipal } from "./canonical-auth.types";
 import { AuthAdminGuard } from "./auth-admin.guard";
+import { localWorkload } from "./auth-workload";
 import { CanonicalAuthService } from "./canonical-auth.service";
 
 @Controller("auth/admin/accounts")
@@ -57,6 +58,7 @@ export class AccountStatusAdminController {
       );
     }
 
+    if (body.status === "SUSPENDED") localWorkload("ACCOUNT_SUSPENSION");
     return this.auth.changeAccountStatus({
       operationId,
       targetId: userId,

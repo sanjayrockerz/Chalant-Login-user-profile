@@ -7,6 +7,7 @@ import {
 import { createHash, createHmac, timingSafeEqual } from "crypto";
 import { ConfigService } from "../config/config.service";
 import { RedisService } from "../redis/redis.service";
+import { parseWorkload } from "./auth-workload";
 
 const MAX_CLOCK_SKEW_SECONDS = 60;
 const VALIDATION_PATH = "/internal/v1/auth/token/validate";
@@ -17,6 +18,10 @@ export interface TokenValidationRequest {
   token: string;
   audience: string;
   scope: string;
+}
+
+export interface TokenValidationRequestV2 extends TokenValidationRequest {
+  workload?: unknown;
 }
 
 export interface InternalServiceCaller {
@@ -124,11 +129,18 @@ export class InternalServiceCredentialVerifier {
   }
 
   async verifyV2(
-    body: TokenValidationRequest,
+    body: TokenValidationRequestV2,
     headers: InternalServiceV2RequestHeaders,
   ): Promise<InternalServiceCaller> {
     return this.verifySigned(
-      { token: body.token, audience: body.audience, scope: body.scope },
+      {
+        token: body.token,
+        audience: body.audience,
+        scope: body.scope,
+        ...(body.workload === undefined
+          ? {}
+          : { workload: parseWorkload(body.workload) }),
+      },
       headers,
       VALIDATION_V2_PATH,
     );
@@ -183,7 +195,7 @@ export class InternalServiceCredentialVerifier {
   }
 
   private async verifySigned(
-    body: TokenValidationRequest | ActivityCheck | CuratorTransitionRequest,
+    body: TokenValidationRequestV2 | ActivityCheck | CuratorTransitionRequest,
     headers: InternalServiceV2RequestHeaders,
     path: string,
   ): Promise<InternalServiceCaller> {

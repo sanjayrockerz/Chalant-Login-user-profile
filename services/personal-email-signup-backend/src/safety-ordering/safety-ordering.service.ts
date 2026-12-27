@@ -18,6 +18,7 @@ import { plainToInstance } from "class-transformer";
 import { validateSync } from "class-validator";
 import { createHash, createPrivateKey, createPublicKey } from "crypto";
 import * as jwt from "jsonwebtoken";
+import { blockWorkload } from "../canonical-auth/auth-workload";
 import { AuthSafetyPrismaService } from "../../prisma/prisma.module";
 import {
   CreateSafetyOperationDto,
@@ -1827,6 +1828,8 @@ export class SafetyOrderingService implements OnModuleInit {
       );
     }
 
+    if (type === "BLOCK" && input.commandHash)
+      blockWorkload(caller, type, "request");
     const existing = await this.prisma.safetyOperation.findUnique({
       where: { id: input.operationId },
     });
@@ -1961,6 +1964,7 @@ export class SafetyOrderingService implements OnModuleInit {
     ) {
       throw new ForbiddenException("Service cannot inspect this operation");
     }
+    blockWorkload(caller, operation.operationType, "inspect");
     const fenceEpochs = this.jsonRecord(operation.fenceEpochs);
     const waiterTickets = this.jsonRecord(operation.waiterTickets);
     return {
@@ -2187,6 +2191,7 @@ export class SafetyOrderingService implements OnModuleInit {
         "Pair operation requires a durable Chat termination receipt first",
       );
     }
+    blockWorkload(caller, operation.operationType, "finalize");
 
     const releasedKeys = await this.prisma.$transaction(async (tx) => {
       await this.lockResources(tx, operation.resourceKeys);
@@ -2814,6 +2819,7 @@ export class SafetyOrderingService implements OnModuleInit {
         "A source-owner durable no-effect receipt is required",
       );
     }
+    blockWorkload(caller, operation.operationType, "abort");
     if (operation.operationType === "DISCLOSURE") {
       if (
         caller.id !== "chat-backend-service" ||
