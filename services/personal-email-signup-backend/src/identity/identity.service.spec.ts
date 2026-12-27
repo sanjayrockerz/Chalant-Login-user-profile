@@ -26,7 +26,6 @@ const OTHER_USER_ID = toCanonicalUserId("22222222-2222-4222-8222-222222222222");
 function user(id: CanonicalUserId = USER_ID): IdentityUserRecord {
   return {
     id,
-    username: id === USER_ID ? "alice" : "bob",
     email: id === USER_ID ? "alice@example.test" : "bob@example.test",
     isVerified: true,
     accountStatus: UserAccountStatus.ACTIVE,
@@ -43,7 +42,6 @@ class FakeIdentityRepository implements IdentityRepositoryPort {
   ]);
 
   createUser(
-    username: string,
     email: string,
     passwordHash: string,
   ): Promise<IdentityUserRecord> {
@@ -52,34 +50,22 @@ class FakeIdentityRepository implements IdentityRepositoryPort {
     const created = user(
       toCanonicalUserId("33333333-3333-4333-8333-333333333333"),
     );
-    const persisted = { ...created, username, email };
+    const persisted = { ...created, email };
     this.users.set(created.id, persisted);
     return Promise.resolve(persisted);
   }
 
   createProviderUser(
-    username: string,
     email: string,
     identity: ProviderIdentityKey,
-    displayName?: string,
   ): Promise<IdentityUserRecord> {
     this.linked.push(identity);
-    void displayName;
     const created = user(
       toCanonicalUserId("33333333-3333-4333-8333-333333333333"),
     );
-    const persisted = { ...created, username, email };
+    const persisted = { ...created, email };
     this.users.set(created.id, persisted);
     return Promise.resolve(persisted);
-  }
-
-  setDisplayNameIfMissing(
-    _userId: CanonicalUserId,
-    _displayName: string,
-  ): Promise<void> {
-    void _userId;
-    void _displayName;
-    return Promise.resolve();
   }
 
   findUserById(userId: CanonicalUserId): Promise<IdentityUserRecord | null> {
@@ -126,7 +112,6 @@ describe("IdentityService", () => {
     const service = new IdentityService(repository);
 
     const principal = await service.createCanonicalUser({
-      username: "new-user",
       email: "NEW@EXAMPLE.TEST",
       passwordHash: "argon2id-hash",
     });
@@ -134,9 +119,9 @@ describe("IdentityService", () => {
     expect(principal).toMatchObject({
       accountStatus: UserAccountStatus.ACTIVE,
       email: "new@example.test",
-      username: "new-user",
       emailVerified: true,
     });
+    expect(principal).not.toHaveProperty("username");
     expect(typeof principal.subject).toBe("string");
     expect(principal).not.toHaveProperty("passwordHash");
     expect(principal).not.toHaveProperty("sessionHash");
@@ -202,7 +187,6 @@ describe("IdentityService", () => {
 
     await expect(
       service.createCanonicalUser({
-        username: "alice",
         email: "alice@example.test",
         passwordHash: "hash",
       }),

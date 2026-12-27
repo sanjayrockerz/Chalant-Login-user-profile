@@ -11,7 +11,7 @@ This service manages the complete user signup journey, from initial registration
 - **User Registration**: Account creation with email validation
 - **OTP Verification**: Secure email verification using one-time passwords
 - **Password Management**: Secure password hashing and reset workflows
-- **Profile Management**: User profile creation and updates
+- **Account identity** and session verification for User Profile and other consumers
 - **Email Notifications**: Automated email communications
 - **Rate Limiting**: Protection against abuse and spam
 
@@ -325,34 +325,9 @@ Complete password reset with token.
 }
 ```
 
-#### GET /users/profile
-Get current user profile (requires authentication).
+#### Account and public profile
 
-**Response:**
-```json
-{
-  "success": true,
-  "data": {
-    "id": "123e4567-e89b-12d3-a456-426614174000",
-    "email": "user@example.com",
-    "firstName": "John",
-    "lastName": "Doe",
-    "emailVerified": true,
-    "createdAt": "2025-10-10T10:00:00.000Z"
-  }
-}
-```
-
-#### PUT /users/profile
-Update user profile (requires authentication).
-
-**Request:**
-```json
-{
-  "firstName": "Jane",
-  "lastName": "Smith"
-}
-```
+Use Auth `GET /auth/me` for the current principal. Send the bearer to the separate User Profile service for setup, reads and edits. See the [ownership and routing guide](../../docs/auth-up/R5A-ownership.md).
 
 ### Error Responses
 
@@ -526,7 +501,7 @@ src/
 
 #### Module Organization
 - **AuthModule**: Handles signup, verification, password reset
-- **UsersModule**: User profile management
+- **UserModule** provides account access and hashed phone backfill
 - **EmailModule**: Email notifications and templates
 - **DatabaseModule**: Prisma ORM configuration
 - **ConfigModule**: Environment and configuration management

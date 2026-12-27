@@ -9,18 +9,9 @@ import {
   IsString,
   Matches,
   Max,
-  MaxLength,
   Min,
-  MinLength,
 } from "class-validator";
 
-import {
-  normalizeUsername,
-  USERNAME_MIN_LENGTH,
-  USERNAME_MAX_LENGTH,
-  USERNAME_REGEX,
-} from "../normalizers/username.normalizer";
-import { normalizeDisplayName } from "../normalizers/display-name.normalizer";
 import {
   normalizePhone,
   PhoneNormalizationOptions,
@@ -34,74 +25,6 @@ function isEmptyValue(value: unknown): boolean {
     value === null ||
     (typeof value === "string" && value.trim().length === 0)
   );
-}
-
-export interface NormalizedUsernameOptions {
-  optional?: boolean;
-  minLength?: number;
-  maxLength?: number;
-}
-
-export function NormalizedUsername(
-  options: NormalizedUsernameOptions = {},
-): PropertyDecorator {
-  const {
-    optional = false,
-    minLength = USERNAME_MIN_LENGTH,
-    maxLength = USERNAME_MAX_LENGTH,
-  } = options;
-
-  const decorators: PropertyDecorator[] = [
-    Transform(({ value }) => {
-      if (isEmptyValue(value)) {
-        return optional ? undefined : value;
-      }
-      return normalizeUsername(value);
-    }),
-    IsString(),
-    MinLength(minLength),
-    MaxLength(maxLength),
-    Matches(USERNAME_REGEX, {
-      message:
-        "Username can only contain lowercase letters, numbers, underscores, and periods",
-    }),
-  ];
-
-  if (optional) {
-    decorators.unshift(IsOptional());
-  }
-
-  return applyDecorators(...decorators);
-}
-
-export interface NormalizedDisplayNameOptions {
-  optional?: boolean;
-  minLength?: number;
-  maxLength?: number;
-}
-
-export function NormalizedDisplayName(
-  options: NormalizedDisplayNameOptions = {},
-): PropertyDecorator {
-  const { optional = true, minLength = 1, maxLength = 80 } = options;
-
-  const decorators: PropertyDecorator[] = [
-    Transform(({ value }) => {
-      if (isEmptyValue(value)) {
-        return optional ? undefined : "";
-      }
-      return normalizeDisplayName(value);
-    }),
-    IsString(),
-    MinLength(minLength),
-    MaxLength(maxLength),
-  ];
-
-  if (optional) {
-    decorators.unshift(IsOptional());
-  }
-
-  return applyDecorators(...decorators);
 }
 
 export interface NormalizedPhoneOptions extends PhoneNormalizationOptions {

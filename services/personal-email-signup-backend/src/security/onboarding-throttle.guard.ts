@@ -59,16 +59,6 @@ export class OnboardingThrottleGuard implements CanActivate {
 
   // Stricter limits for sensitive endpoints
   private readonly endpointLimits: Record<string, Partial<RateLimitConfig>> = {
-    "username-availability": {
-      ip: { limit: 60, windowMs: 15 * 60 * 1000 },
-      user: { limit: 30, windowMs: 15 * 60 * 1000 },
-      device: { limit: 20, windowMs: 15 * 60 * 1000 },
-    },
-    "username-update": {
-      ip: { limit: 10, windowMs: 60 * 60 * 1000 }, // 10 updates per hour per IP
-      user: { limit: 3, windowMs: 24 * 60 * 60 * 1000 }, // 3 updates per day per user
-      device: { limit: 5, windowMs: 60 * 60 * 1000 },
-    },
     registration: {
       ip: { limit: 10, windowMs: 60 * 60 * 1000 },
       user: { limit: 1, windowMs: 24 * 60 * 60 * 1000 }, // 1 registration per day per user
@@ -84,7 +74,7 @@ export class OnboardingThrottleGuard implements CanActivate {
       user: { limit: 20, windowMs: 60 * 60 * 1000 },
       device: { limit: 15, windowMs: 60 * 60 * 1000 },
     },
-    "profile-updates": {
+    "policy-acceptance": {
       ip: { limit: 30, windowMs: 60 * 60 * 1000 },
       user: { limit: 20, windowMs: 60 * 60 * 1000 },
       device: { limit: 15, windowMs: 60 * 60 * 1000 },
@@ -218,14 +208,10 @@ export class OnboardingThrottleGuard implements CanActivate {
     const path = request.route?.path || request.url;
 
     // Map paths to endpoint names
-    if (path.includes("/username/availability")) return "username-availability";
-    if (path.includes("/username") && request.method === "PATCH")
-      return "username-update";
     if (path.includes("/register")) return "registration";
     if (path.includes("/legal/accept")) return "legal-acceptance";
     if (path.includes("/identity")) return "identity-capture";
-    if (path.includes("/profile") || path.includes("/pronouns"))
-      return "profile-updates";
+    if (path.includes("/profile/policy/accept")) return "policy-acceptance";
 
     return "default";
   }

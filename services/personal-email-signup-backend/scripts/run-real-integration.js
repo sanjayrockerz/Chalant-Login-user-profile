@@ -31,7 +31,7 @@ const suites = [
   "src/identity/identity.module.integration.spec.ts",
   "src/identity/identity.persistence.integration.spec.ts",
   "src/policies/canonical-policy.integration.spec.ts",
-  "src/user/canonical-profile.integration.spec.ts",
+  "src/app.module.spec.ts",
 ];
 
 const result = spawnSync(

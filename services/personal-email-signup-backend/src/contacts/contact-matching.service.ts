@@ -24,8 +24,6 @@ interface FindMatchesInput {
 
 type MatchedUserRecord = {
   id: string;
-  displayName: string | null;
-  profileImageUrl: string | null;
   hashedPhone: string | null;
   allowContactDiscovery: boolean;
 };
@@ -179,7 +177,6 @@ export class ContactMatchingService {
 
       matches.push({
         candidateUserId: String(candidateId),
-        displayName: user.displayName ?? "Friend",
         matchType: isMutual ? MatchType.MUTUAL : MatchType.ONE_SIDED,
         matchSource: contactRecord.type ?? ContactIdentifierType.PHONE,
         confidenceScore: confidence,
@@ -229,8 +226,6 @@ export class ContactMatchingService {
         },
         select: {
           id: true,
-          displayName: true,
-          profileImageUrl: true,
           hashedPhone: true,
           allowContactDiscovery: true,
         },

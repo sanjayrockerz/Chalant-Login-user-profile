@@ -132,7 +132,9 @@ describe("AuthService.register (identity validation)", () => {
 
     const result = await service.register(dto);
 
-    expect(userService.createUser).toHaveBeenCalled();
+    expect(userService.createUser).toHaveBeenCalledWith({
+      email: dto.email, password: expect.any(String), isVerified: false, declaredAge: 16,
+    });
     expect(emailService.sendVerificationEmail).toHaveBeenCalled();
     expect(result).toBeDefined();
   });
@@ -149,7 +151,7 @@ describe("AuthService.register (identity validation)", () => {
     expect(userService.createUser).not.toHaveBeenCalled();
   });
 
-  it("rejects when profile_image_url is not a valid URL", async () => {
+  it("ignores legacy image input", async () => {
     const dto: any = {
       username: "u4",
       email: "u4@example.com",
@@ -158,7 +160,7 @@ describe("AuthService.register (identity validation)", () => {
       profile_image_url: "not-a-url",
     };
 
-    await expect(service.register(dto)).rejects.toThrow();
-    expect(userService.createUser).not.toHaveBeenCalled();
+    await service.register(dto);
+    expect(userService.createUser.mock.calls[0][0]).not.toHaveProperty("profileImageUrl");
   });
 });

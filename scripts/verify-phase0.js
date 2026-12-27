@@ -52,9 +52,11 @@ const quarantinedGuard = read(path.join(repo, 'services/personal-email-signup-ba
 if (!quarantinedGuard.includes('ServiceUnavailableException') || !quarantinedGuard.includes('fails closed')) {
   fail('R3 legacy JwtAuthGuard is not explicitly fail-closed during Phase 0');
 }
-const profileController = read(path.join(repo, 'services/personal-email-signup-backend/src/user/profile.controller.ts'));
-if (!profileController.includes('@UseGuards(JwtAuthGuard)')) {
-  fail('R3 profile controller is not protected by the canonical authentication seam');
+for (const retired of ['user/profile.controller.ts', 'user/username.controller.ts',
+  'user/username-api.controller.ts', 'routes/username.routes.ts', 'user/user.controller.ts',
+  'user/canonical-profile.service.ts', 'user/reserved-usernames.service.ts',
+  'validation/normalizers/username.normalizer.ts', 'validation/normalizers/display-name.normalizer.ts']) {
+  if (fs.existsSync(path.join(r2, 'src', retired))) fail('Retired Auth profile implementation returned: ' + retired);
 }
 
 const r1Package = path.join(r1, 'package.json');

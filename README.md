@@ -2,6 +2,10 @@
 
 This monorepo consolidates authentication-related backend services using Git subtrees to preserve full Git history.
 
+## Public profiles
+
+Auth handles sign-in, credentials, sessions and account policy. User Profile owns handles, public fields and follows. See the [ownership and routing guide](docs/auth-up/R5A-ownership.md) before integrating a consumer or following older rollout documents.
+
 ## Structure
 
 - `services/login-page-back/`: Contains the backend code for the login page functionality.

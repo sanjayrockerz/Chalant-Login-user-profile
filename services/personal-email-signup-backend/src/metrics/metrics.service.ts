@@ -1,13 +1,9 @@
-import { createHash } from "node:crypto";
 import { Injectable } from "@nestjs/common";
 import { register, Counter, Gauge, Histogram, Registry } from "prom-client";
 
 @Injectable()
 export class MetricsService {
-  public usernameConflictsTotal: Counter<string>;
   public requestLatencySeconds: Histogram<string>;
-  public pronounsSetTotal: Counter<string>;
-  public profileImageSetTotal: Counter<string>;
   private readonly registry: Registry;
 
   // Request counters
@@ -50,12 +46,6 @@ export class MetricsService {
   public readonly termsAcceptedTotal: Counter<string>;
   public readonly invalidTermsVersionTotal: Counter<string>;
   public readonly termsAcceptanceLatency: Histogram<string>;
-
-  // Username management metrics
-  public readonly usernameChecksTotal: Counter<string>;
-  public readonly usernameUpdatesTotal: Counter<string>;
-  public readonly usernameCheckLatency: Histogram<string>;
-  public readonly usernameUpdateLatency: Histogram<string>;
 
   // Deliverability metrics
   public readonly emailDeliveryStatus: Counter<string>;
@@ -214,60 +204,11 @@ export class MetricsService {
       registers: [this.registry],
     });
 
-    // Username metrics
-    this.usernameConflictsTotal = new Counter({
-      name: "username_conflicts_total",
-      help: "Total number of username conflicts detected",
-      registers: [this.registry],
-    });
-
     this.requestLatencySeconds = new Histogram({
       name: "request_latency_seconds",
       help: "Request latency in seconds per route",
       labelNames: ["route"],
       buckets: [0.005, 0.01, 0.05, 0.1, 0.5, 1, 2, 5],
-      registers: [this.registry],
-    });
-
-    this.pronounsSetTotal = new Counter({
-      name: "pronouns_set_total",
-      help: "Total number of times users set/update pronouns",
-      registers: [this.registry],
-    });
-
-    this.profileImageSetTotal = new Counter({
-      name: "profile_image_set_total",
-      help: "Total number of times users set/update profile image pointer",
-      registers: [this.registry],
-    });
-
-    // New username management metrics
-    this.usernameChecksTotal = new Counter({
-      name: "username_checks_total",
-      help: "Total number of username availability checks",
-      labelNames: ["check_type", "outcome", "client_ip_hash"],
-      registers: [this.registry],
-    });
-
-    this.usernameUpdatesTotal = new Counter({
-      name: "username_updates_total",
-      help: "Total number of username update attempts",
-      labelNames: ["outcome", "user_id_hash"],
-      registers: [this.registry],
-    });
-
-    this.usernameCheckLatency = new Histogram({
-      name: "username_check_latency_seconds",
-      help: "Latency for username availability checks in seconds",
-      labelNames: ["check_type"],
-      buckets: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2],
-      registers: [this.registry],
-    });
-
-    this.usernameUpdateLatency = new Histogram({
-      name: "username_update_latency_seconds",
-      help: "Latency for username updates in seconds",
-      buckets: [0.05, 0.1, 0.25, 0.5, 1, 2, 5],
       registers: [this.registry],
     });
 
@@ -400,22 +341,8 @@ export class MetricsService {
     this.otpErrorsTotal.inc({ error_type: errorType });
   }
 
-  // Username metric helpers
-  incrementUsernameConflicts(): void {
-    this.usernameConflictsTotal.inc();
-  }
-
   observeRequestLatency(route: string, durationSeconds: number): void {
     this.requestLatencySeconds.observe({ route }, durationSeconds);
-  }
-
-  // Pronouns / profile image helpers
-  incrementPronounsSet(): void {
-    this.pronounsSetTotal.inc();
-  }
-
-  incrementProfileImageSet(): void {
-    this.profileImageSetTotal.inc();
   }
 
   // Identity helpers
@@ -457,38 +384,5 @@ export class MetricsService {
   // Deliverability metric methods
   incrementEmailDeliveryStatus(provider: string, status: string): void {
     this.emailDeliveryStatus.inc({ provider, status });
-  }
-
-  // Username management metric methods
-  incrementUsernameChecks(outcome: string, clientIp?: string): void {
-    const ipHash = clientIp
-      ? createHash("sha256").update(clientIp).digest("hex").substring(0, 8)
-      : "unknown";
-    this.usernameChecksTotal.inc({
-      check_type: "availability",
-      outcome,
-      client_ip_hash: ipHash,
-    });
-  }
-
-  incrementUsernameUpdates(outcome: string, userId?: string): void {
-    const userIdHash = userId
-      ? createHash("sha256").update(userId).digest("hex").substring(0, 8)
-      : "unknown";
-    this.usernameUpdatesTotal.inc({
-      outcome,
-      user_id_hash: userIdHash,
-    });
-  }
-
-  recordUsernameCheckLatency(checkType: string, duration: number): void {
-    this.usernameCheckLatency.observe(
-      { check_type: checkType },
-      duration / 1000,
-    );
-  }
-
-  recordUsernameUpdateLatency(duration: number): void {
-    this.usernameUpdateLatency.observe(duration / 1000);
   }
 }

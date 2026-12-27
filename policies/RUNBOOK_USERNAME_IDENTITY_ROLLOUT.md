@@ -1,3 +1,5 @@
+> **R5A ownership update** — References here to Auth profile editing, username rules, profile flags and rollout procedures for those features are historical. Use [User Profile ownership and routes](../docs/auth-up/R5A-ownership.md). Existing privacy and account policy obligations still apply.
+
 # Runbook: Rollout for Username, Identity, Terms Enforcement, and Password Screening Feature Flags
 
 This runbook documents the safe rollout process for enabling enforcement features that affect onboarding flows: Terms enforcement, identity gating (declared age / profile fields), username normalization/denylist enforcement, and password screening. Follow this plan to roll out in Staging, then Canary slices in Production, and finally Global enablement.

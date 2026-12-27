@@ -13,13 +13,6 @@ export interface FeatureFlagConfig {
   identityGatingCanaryTenants: string[];
   identityGatingCanaryPercentage: number;
 
-  // Username rule enforcement flags
-  usernameInstagramRulesEnabled: boolean;
-  usernameNormalizationEnabled: boolean;
-  usernameDenylistEnabled: boolean;
-  usernameCanaryTenants: string[];
-  usernameCanaryPercentage: number;
-
   // Password screening flags
   passwordScreeningEnabled: boolean;
   passwordBreachCheckEnabled: boolean;
@@ -75,27 +68,6 @@ export class FeatureFlagsService {
       ),
       identityGatingCanaryPercentage: this.getEnvNumber(
         "IDENTITY_GATING_CANARY_PERCENTAGE",
-        0,
-      ),
-
-      // Username rules configuration
-      usernameInstagramRulesEnabled: this.getEnvBoolean(
-        "USERNAME_INSTAGRAM_RULES_ENABLED",
-        false,
-      ),
-      usernameNormalizationEnabled: this.getEnvBoolean(
-        "REQUIRE_USERNAME_NORMALIZATION",
-        true,
-      ),
-      usernameDenylistEnabled: this.getEnvBoolean(
-        "REQUIRE_USERNAME_DENYLIST",
-        true,
-      ),
-      usernameCanaryTenants: this.parseCanaryTenants(
-        "USERNAME_RULES_CANARY_TENANTS",
-      ),
-      usernameCanaryPercentage: this.getEnvNumber(
-        "USERNAME_RULES_CANARY_PERCENTAGE",
         0,
       ),
 
@@ -170,36 +142,6 @@ export class FeatureFlagsService {
   }
 
   /**
-   * Check if Instagram-style username rules are enabled for a given tenant/user
-   */
-  isUsernameInstagramRulesEnabled(tenantId?: string, userId?: string): boolean {
-    return (
-      this.featureFlags.usernameInstagramRulesEnabled &&
-      this.isInCanary("username", tenantId, userId)
-    );
-  }
-
-  /**
-   * Check if username normalization is enabled for a given tenant/user
-   */
-  isUsernameNormalizationEnabled(tenantId?: string, userId?: string): boolean {
-    return (
-      this.featureFlags.usernameNormalizationEnabled &&
-      this.isInCanary("username", tenantId, userId)
-    );
-  }
-
-  /**
-   * Check if username denylist is enabled for a given tenant/user
-   */
-  isUsernameDenylistEnabled(tenantId?: string, userId?: string): boolean {
-    return (
-      this.featureFlags.usernameDenylistEnabled &&
-      this.isInCanary("username", tenantId, userId)
-    );
-  }
-
-  /**
    * Check if password screening is enabled for a given tenant/user
    */
   isPasswordScreeningEnabled(tenantId?: string, userId?: string): boolean {
@@ -251,7 +193,7 @@ export class FeatureFlagsService {
    * Check if a tenant/user is in a specific canary group
    */
   private isInCanary(
-    feature: "terms" | "identity" | "username" | "password",
+    feature: "terms" | "identity" | "password",
     tenantId?: string,
     userId?: string,
   ): boolean {
@@ -274,10 +216,6 @@ export class FeatureFlagsService {
       case "identity":
         canaryTenants = this.featureFlags.identityGatingCanaryTenants;
         canaryPercentage = this.featureFlags.identityGatingCanaryPercentage;
-        break;
-      case "username":
-        canaryTenants = this.featureFlags.usernameCanaryTenants;
-        canaryPercentage = this.featureFlags.usernameCanaryPercentage;
         break;
       case "password":
         canaryTenants = this.featureFlags.passwordScreeningCanaryTenants;
@@ -386,16 +324,12 @@ export class FeatureFlagsService {
     return {
       requireTermsEnforceMode: flags.requireTermsEnforceMode,
       identityGatingEnabled: flags.identityGatingEnabled,
-      usernameInstagramRulesEnabled: flags.usernameInstagramRulesEnabled,
-      usernameNormalizationEnabled: flags.usernameNormalizationEnabled,
-      usernameDenylistEnabled: flags.usernameDenylistEnabled,
       passwordScreeningEnabled: flags.passwordScreeningEnabled,
       passwordBreachCheckEnabled: flags.passwordBreachCheckEnabled,
       globalCanaryEnabled: flags.globalCanaryEnabled,
       canaryPercentages: {
         terms: flags.requireTermsCanaryPercentage,
         identity: flags.identityGatingCanaryPercentage,
-        username: flags.usernameCanaryPercentage,
         password: flags.passwordScreeningCanaryPercentage,
         global: flags.globalCanaryPercentage,
       },
@@ -404,7 +338,6 @@ export class FeatureFlagsService {
       tenantListsConfigured: {
         terms: flags.requireTermsCanaryTenants.length > 0,
         identity: flags.identityGatingCanaryTenants.length > 0,
-        username: flags.usernameCanaryTenants.length > 0,
         password: flags.passwordScreeningCanaryTenants.length > 0,
         global: flags.globalCanaryTenants.length > 0,
       },

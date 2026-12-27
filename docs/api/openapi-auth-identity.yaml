@@ -3,8 +3,9 @@ info:
   title: Personal Email Signup - Auth API (identity additions)
   version: "2025-10-08-1"
   description: |
-    OpenAPI fragment documenting registration identity fields, acceptance endpoint semantics,
-    username availability/set contracts and standardized error codes for the Personal Email Signup backend.
+    Auth owns credentials, sessions and consent. On the separate Profile host use
+    GET /api/v1/profile/setup/status, GET /api/v1/profile/setup/check/{handle}
+    and POST /api/v1/profile with the verified Auth bearer.
 
 paths:
   /internal/v2/auth/token/validate:
@@ -115,110 +116,30 @@ paths:
         '429':
           description: Rate limited
 
-  /api/register:
+  /auth/register:
     post:
-      summary: Register a new user (extended identity)
-      description: |
-        Creates a new user account. Identity related fields are optional, and subject to validation
-        and policy enforcement (feature-flag gated).
+      summary: Create a password account pending email verification
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
+              required: [email, password]
               properties:
-                email:
-                  type: string
-                  format: email
-                password:
-                  type: string
+                email: { type: string, format: email }
+                password: { type: string, format: password }
                 username:
                   type: string
-                  description: Optional display username. Server may normalize or refuse based on policy.
-                display_name:
-                  type: string
-                declared_age:
-                  type: integer
-                  description: "Optional declared age. Deterministic underage rejection may apply when configured."
-                profile_image_url:
-                  type: string
-                  description: "Pointer to the profile image (server stores pointer only; secrets in URL must not be relied upon)."
-                pronouns:
-                  type: string
-                  description: "Optional pronouns string (max 64 chars); treated as low-sensitivity metadata."
-              required:
-                - email
-                - password
+                  deprecated: true
+                  description: Optional password policy input. Does not reserve a handle.
       responses:
-        '200':
-          description: Registration accepted (pending verification)
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  message: { type: string }
+        '201':
+          description: Verification required
         '400':
-          description: Validation failure (body or identity checks) or underage rejection
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
+          description: Invalid registration
         '409':
-          description: Conflict (username reserved or already taken)
-        '429':
-          description: Rate limited
-
-  /api/username/available:
-    get:
-      summary: Check username availability
-      parameters:
-        - in: query
-          name: q
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Query result
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  available: { type: boolean }
-        '400':
-          $ref: '#/components/responses/InvalidFormat'
-        '409':
-          description: Username reserved by policy
-        '429':
-          description: Rate limited
-
-  /api/username:
-    post:
-      summary: Set or update the authenticated user's username
-      security:
-        - cookieAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                username: { type: string }
-      responses:
-        '200':
-          description: Username set
-        '400':
-          $ref: '#/components/responses/InvalidFormat'
-        '401':
-          $ref: '#/components/responses/Unauthenticated'
-        '403':
-          description: Change window active (user must wait before changing username again)
-        '409':
-          description: Conflict or reserved username
+          description: Account identity already exists
         '429':
           description: Rate limited
 

@@ -34,11 +34,7 @@ export interface SuggestionRecord {
   viewedAt: Date | null;
   acceptedAt: Date | null;
   stale: boolean;
-  suggestedUser: {
-    id: string;
-    displayName: string | null;
-    profileImageUrl: string | null;
-  };
+
 }
 
 export interface DeletionResult {
@@ -282,15 +278,7 @@ export class ContactsRepository {
         orderBy: [{ matchStrength: "desc" }, { createdAt: "desc" }],
         skip: options.offset,
         take: options.limit,
-        include: {
-          suggestedUser: {
-            select: {
-              id: true,
-              displayName: true,
-              profileImageUrl: true,
-            },
-          },
-        },
+
       }),
       tx.contactSuggestion.count({ where }),
     ]);
@@ -305,11 +293,7 @@ export class ContactsRepository {
       viewedAt: record.viewedAt,
       acceptedAt: record.acceptedAt,
       stale: record.stale,
-      suggestedUser: {
-        id: record.suggestedUser.id,
-        displayName: record.suggestedUser.displayName,
-        profileImageUrl: record.suggestedUser.profileImageUrl,
-      },
+
     }));
 
     return { records: formatted, total };
@@ -349,39 +333,5 @@ export class ContactsRepository {
         stale: true,
       },
     });
-  }
-
-  async fetchUserSummaries(
-    tx: Prisma.TransactionClient,
-    userIds: string[],
-  ): Promise<
-    Map<string, { displayName: string | null; profileImageUrl: string | null }>
-  > {
-    if (userIds.length === 0) {
-      return new Map();
-    }
-
-    const users = await tx.user.findMany({
-      where: {
-        id: {
-          in: userIds,
-        },
-      },
-      select: {
-        id: true,
-        displayName: true,
-        profileImageUrl: true,
-      },
-    });
-
-    return new Map(
-      users.map((user) => [
-        user.id,
-        {
-          displayName: user.displayName,
-          profileImageUrl: user.profileImageUrl,
-        },
-      ]),
-    );
   }
 }

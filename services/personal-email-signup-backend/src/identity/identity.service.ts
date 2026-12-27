@@ -36,11 +36,9 @@ export class IdentityService {
   async createCanonicalUser(
     input: CreateCanonicalUserInput,
   ): Promise<CanonicalPrincipal> {
-    const username = requireText(input.username, "username");
     const email = requireText(input.email, "email").toLowerCase();
     const passwordHash = requireText(input.passwordHash, "passwordHash");
     const user = await this.repository.createUser(
-      username,
       email,
       passwordHash,
     );
@@ -55,17 +53,10 @@ export class IdentityService {
   }
 
   async createProviderUser(input: {
-    username: string;
     email: string;
     identity: ProviderIdentityKey;
-    displayName?: string;
   }): Promise<CanonicalPrincipal> {
-    const username = requireText(input.username, "username");
     const email = requireText(input.email, "email").toLowerCase();
-    const displayName = input.displayName?.trim();
-    if (displayName && displayName.length > 255) {
-      throw new IdentityValidationError("displayName is too long");
-    }
     this.validateProviderIdentity(input.identity);
     if (input.identity.provider === IdentityProvider.PASSWORD) {
       throw new IdentityValidationError(
@@ -73,23 +64,10 @@ export class IdentityService {
       );
     }
     const user = await this.repository.createProviderUser(
-      username,
       email,
       input.identity,
-      displayName,
     );
     return this.toPrincipal(user);
-  }
-
-  async setDisplayNameIfMissing(
-    userId: CanonicalUserId,
-    displayName: string,
-  ): Promise<void> {
-    const normalized = requireText(displayName, "displayName");
-    if (normalized.length > 255) {
-      throw new IdentityValidationError("displayName is too long");
-    }
-    await this.repository.setDisplayNameIfMissing(userId, normalized);
   }
 
   async findByProviderIdentity(
@@ -166,7 +144,6 @@ export class IdentityService {
 
   private toPrincipal(user: {
     id: string;
-    username: string;
     email: string;
     isVerified: boolean;
     accountStatus: UserAccountStatus;
@@ -175,7 +152,6 @@ export class IdentityService {
       subject: toCanonicalUserId(user.id),
       accountStatus: user.accountStatus,
       email: user.email,
-      username: user.username,
       emailVerified: user.isVerified,
     };
   }

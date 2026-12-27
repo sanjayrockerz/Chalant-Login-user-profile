@@ -161,7 +161,6 @@ describeDatabase("Safety Ordering Coordinator PostgreSQL acceptance", () => {
     await prisma.user.create({
       data: {
         id,
-        username: `soc_${id.replace(/-/g, "")}`,
         email: `${id}@soc.example.test`,
       },
     });

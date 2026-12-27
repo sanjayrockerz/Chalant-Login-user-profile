@@ -1,3 +1,4 @@
+import { ContactProfileClient } from "./contact-profile.client";
 jest.mock("uuid", () => ({
   v4: jest.fn(() => "00000000-0000-4000-8000-000000000000"),
 }));
@@ -77,6 +78,12 @@ describeDatabase("canonical contact discovery HTTP contract", () => {
     const moduleBuilder = Test.createTestingModule({
       imports: [CanonicalAuthModule, ContactsModule],
     });
+    // This suite isolates Auth persistence. The contacts lifecycle journey
+    // exercises the actual Profile transport and authorization policy.
+    moduleBuilder.overrideProvider(ContactProfileClient).useValue({
+      visible: async (_viewer: string, _auth: string, rows: object[]) =>
+        rows.map((row) => ({ ...row, display_name: "Profile fixture" })),
+    });
     if (!useRealRedis) {
       moduleBuilder.overrideProvider(RedisService).useValue(new MemoryRedis());
     }
@@ -105,7 +112,6 @@ describeDatabase("canonical contact discovery HTTP contract", () => {
       .post("/auth/register")
       .send({
         email,
-        username: `contact_${label}_${Date.now()}`,
         password: "A sufficiently unique passphrase 2026!",
       })
       .expect(201);
@@ -156,7 +162,6 @@ describeDatabase("canonical contact discovery HTTP contract", () => {
       .post("/auth/register")
       .send({
         email: candidateEmail,
-        username: `candidate_${Date.now()}`,
         password: "A sufficiently unique passphrase 2026!",
       })
       .expect(201);
@@ -188,6 +193,9 @@ describeDatabase("canonical contact discovery HTTP contract", () => {
       .set("Authorization", `Bearer ${owner.access_token}`)
       .expect(200);
     const suggestionsBody = suggestions.body as SuggestionsResponse;
+    expect(suggestionsBody.suggestions[0]).toMatchObject({
+      display_name: "Profile fixture",
+    });
     expect(suggestionsBody.suggestions.length).toBeGreaterThan(0);
     expect(suggestionsBody.suggestions[0]?.user_id).toEqual(expect.any(String));
 

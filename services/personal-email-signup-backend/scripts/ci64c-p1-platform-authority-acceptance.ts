@@ -183,11 +183,10 @@ async function createAccount(
   assert.match(subject, UUID);
   await client.query(
     `INSERT INTO public."User"
-       (id, username, email, "accountStatus", "isVerified", "updatedAt")
-     VALUES ($1::uuid, $2, $3, $4::"UserAccountStatus", $5, now())`,
+       (id, email, "accountStatus", "isVerified", "updatedAt")
+     VALUES ($1::uuid, $2, $3::"UserAccountStatus", $4, now())`,
     [
       subject,
-      `fixture-${subject}`,
       `fixture-${subject}@example.invalid`,
       status,
       verified,

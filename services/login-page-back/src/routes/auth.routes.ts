@@ -122,7 +122,7 @@ router.post('/login',
   })
 );
 
-// Profile endpoint - protected
+// Legacy account identity only. Public fields belong to User Profile.
 router.get('/profile', async (req: Request, res: Response) => {
   try {
     const authHeader = req.headers.authorization;

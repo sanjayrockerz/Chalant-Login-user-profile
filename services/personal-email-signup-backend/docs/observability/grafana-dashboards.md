@@ -171,29 +171,6 @@ This dashboard provides comprehensive monitoring for the onboarding service with
         "gridPos": {"h": 8, "w": 6, "x": 6, "y": 24}
       },
       {
-        "id": 8,
-        "title": "Username Operations",
-        "type": "timeseries",
-        "targets": [
-          {
-            "expr": "rate(onboarding_username_checks_total[5m])",
-            "legendFormat": "Username Checks - {{operation_type}}",
-            "interval": "30s"
-          },
-          {
-            "expr": "rate(onboarding_username_updates_total[5m])",
-            "legendFormat": "Username Updates - {{operation_type}}",
-            "interval": "30s"
-          }
-        ],
-        "fieldConfig": {
-          "defaults": {
-            "unit": "reqps"
-          }
-        },
-        "gridPos": {"h": 8, "w": 12, "x": 12, "y": 24}
-      },
-      {
         "id": 9,
         "title": "Registration Success Rate",
         "type": "stat",
@@ -303,21 +280,6 @@ groups:
           summary: "High rate limit violations detected"
           description: "Rate limit violations at {{ $value }} req/s for {{ $labels.rate_limit_dimension }}"
           runbook: "https://wiki.company.com/runbooks/onboarding-rate-limits"
-
-      # Username Enumeration Attack Detection
-      - alert: OnboardingUsernameEnumerationAttack
-        expr: |
-          rate(onboarding_username_checks_total[1m]) > 100 and
-          rate(onboarding_rate_limit_violations_total{rate_limit_dimension="ip"}[1m]) > 5
-        for: 30s
-        labels:
-          severity: critical
-          service: onboarding
-          security: true
-        annotations:
-          summary: "Potential username enumeration attack detected"
-          description: "High username check rate ({{ $value }} req/s) with rate limit violations"
-          runbook: "https://wiki.company.com/runbooks/security-incidents"
 
       # Validation Error Spike
       - alert: OnboardingValidationErrorSpike
@@ -560,9 +522,7 @@ spec:
 
 ### Business Metrics
 - Registration conversion rate
-- Username availability check patterns
 - Legal acceptance completion rates
-- Profile completion rates
 
 ### Security Metrics
 - Rate limit violation patterns

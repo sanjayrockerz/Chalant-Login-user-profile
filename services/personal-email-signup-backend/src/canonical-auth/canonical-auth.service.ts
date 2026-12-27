@@ -1,3 +1,4 @@
+import { accountInputs } from "../security/password-policy/account-inputs";
 import {
   Injectable,
   Logger,
@@ -40,7 +41,6 @@ import { enabled } from "./lifecycle-transport";
 
 type PrincipalRow = {
   id: string;
-  username: string;
   email: string;
   isVerified: boolean;
   accountStatus: UserAccountStatus;
@@ -247,10 +247,9 @@ export class CanonicalAuthService {
     input: RegisterPasswordInput,
   ): Promise<{ status: string; user: CanonicalPrincipal }> {
     const email = this.requireEmail(input.email);
-    const username = this.requireText(input.username, "username");
     const password = this.requireText(input.password, "password");
     const policy = await this.passwordPolicy.evaluate(password, {
-      userInputs: [email, username],
+      userInputs: accountInputs(email, input.username),
       skipHIBP: true,
     });
     if (!policy.compliant || !policy.hash) {
@@ -271,7 +270,6 @@ export class CanonicalAuthService {
         const created = await transaction.user.create({
           data: {
             email,
-            username,
             password: passwordHash,
             passwordCredential: { create: { passwordHash } },
           },
@@ -564,7 +562,7 @@ export class CanonicalAuthService {
       const rows = await this.prisma.$queryRaw<
         Array<PrincipalRow & { sessionId: string; expiresAt: Date }>
       >`
-        SELECT u.id, u.username, u.email, u."isVerified", u."accountStatus",
+        SELECT u.id, u.email, u."isVerified", u."accountStatus",
                s.id AS "sessionId", s.expires_at AS "expiresAt"
         FROM public.identity_sessions AS s
         JOIN public."User" AS u ON u.id = s.user_id
@@ -936,7 +934,6 @@ export class CanonicalAuthService {
       where: { id },
       select: {
         email: true,
-        username: true,
         passwordCredential: { select: { userId: true } },
       },
     });
@@ -946,7 +943,7 @@ export class CanonicalAuthService {
     const policy = await this.passwordPolicy.evaluate(
       this.requireText(password, "password"),
       {
-        userInputs: [user.email, user.username],
+        userInputs: accountInputs(user.email),
         skipHIBP: true,
       },
     );
@@ -1129,7 +1126,6 @@ export class CanonicalAuthService {
 
   private readonly userSelect = {
     id: true,
-    username: true,
     email: true,
     isVerified: true,
     accountStatus: true,
@@ -1138,7 +1134,6 @@ export class CanonicalAuthService {
   private toPrincipal(user: PrincipalRow): CanonicalPrincipal {
     return {
       subject: toCanonicalUserId(user.id),
-      username: user.username,
       email: user.email,
       emailVerified: user.isVerified,
       accountStatus: user.accountStatus,

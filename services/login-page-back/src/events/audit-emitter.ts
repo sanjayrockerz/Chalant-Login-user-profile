@@ -10,7 +10,7 @@
  * - Implement async event publishing to message queue
  * - Add retention policies and compliance features
  * 
- * Consumers: auth.service.ts, policies.service.ts, profile.controller.ts, username.controller.ts
+ * Consumers: auth.service.ts, policies.service.ts
  * Priority: Critical (blocks audit logging and compliance)
  */
 
@@ -18,7 +18,6 @@ export interface AuditEvent {
   user?: {
     userId?: number | string | null;
     email?: string;
-    username?: string;
   };
   headers?: Record<string, any>;
   body?: Record<string, any>;
@@ -57,7 +56,6 @@ export function buildAuditEvent(
     user: {
       userId: req?.user?.id || req?.user?.userId || null,
       email: req?.user?.email,
-      username: req?.user?.username,
     },
     headers: sanitizeHeaders(req?.headers || {}),
     body: sanitizeBody(req?.body || {}),

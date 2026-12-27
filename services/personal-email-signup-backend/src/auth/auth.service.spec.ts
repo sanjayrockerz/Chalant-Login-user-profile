@@ -156,7 +156,7 @@ describe("AuthService.resetPasswordWithToken", () => {
     const result = await authService.resetPasswordWithToken(request());
 
     expect(passwordPolicy.evaluate).toHaveBeenCalledWith("SecureP@ssw0rd!", {
-      userInputs: ["user@example.com", "user1"],
+      userInputs: ["user@example.com", "user"],
     });
     expect(userService.updatePassword).toHaveBeenCalledWith(
       "user-1",

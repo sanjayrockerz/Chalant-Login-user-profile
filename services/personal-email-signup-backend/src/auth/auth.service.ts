@@ -1,3 +1,4 @@
+import { accountInputs } from "../security/password-policy/account-inputs";
 /**
  * Auth Service Stub
  *
@@ -57,7 +58,6 @@ export interface AuthResponse {
   user: {
     id: string;
     email: string;
-    username?: string;
   };
 }
 
@@ -146,7 +146,6 @@ export class AuthService {
       user: {
         id: user.id.toString(),
         email: user.email,
-        username: user.username,
       },
     };
   }
@@ -167,7 +166,6 @@ export class AuthService {
     // TODO: Implement actual registration logic
     // - Validate email format and uniqueness
     // - Validate password strength
-    // - Validate username uniqueness and format
     // - Hash password with bcrypt
     // - Create user record
     // - Send welcome email
@@ -181,10 +179,7 @@ export class AuthService {
 
     // Hash password
     const policyEvaluation = await this.passwordPolicy.evaluate(password, {
-      userInputs: [email, username].filter(
-        (value): value is string =>
-          typeof value === "string" && value.length > 0,
-      ),
+      userInputs: accountInputs(email, username),
     });
 
     if (!policyEvaluation.compliant || !policyEvaluation.hash) {
@@ -203,7 +198,6 @@ export class AuthService {
     const user = await this.userService.createUser({
       email,
       password: passwordHash,
-      username,
       // correlation_id and tenant_id are not part of user data
     });
 
@@ -221,7 +215,6 @@ export class AuthService {
       user: {
         id: user.id.toString(),
         email: user.email,
-        username: user.username,
       },
     };
   }
@@ -365,10 +358,7 @@ export class AuthService {
     }
 
     const policyEvaluation = await this.passwordPolicy.evaluate(newPassword, {
-      userInputs: [user.email, user.username].filter(
-        (value): value is string =>
-          typeof value === "string" && value.length > 0,
-      ),
+      userInputs: accountInputs(user.email),
     });
 
     if (!policyEvaluation.compliant || !policyEvaluation.hash) {

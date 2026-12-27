@@ -68,8 +68,8 @@ async function main() {
   const authorization = { Authorization: `Bearer ${loginBody.access_token}` };
   const started = process.memoryUsage();
   const measurements = [
-    await runConcurrent("GET /profile/me", () =>
-      request("/profile/me", { headers: authorization }),
+    await runConcurrent("GET /auth/me", () =>
+      request("/auth/me", { headers: authorization }),
     ),
     await runConcurrent("GET /contacts/suggestions", () =>
       request("/contacts/suggestions", { headers: authorization }),

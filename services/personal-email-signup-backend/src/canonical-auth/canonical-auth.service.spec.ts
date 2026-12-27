@@ -152,7 +152,6 @@ describe("CanonicalAuthService email verification", () => {
 
     const result = await service.register({
       email: user.email,
-      username: user.username,
       password: "A sufficiently strong password 2026!",
     });
 
@@ -171,7 +170,6 @@ describe("CanonicalAuthService email verification", () => {
 
     await service.register({
       email: user.email,
-      username: user.username,
       password: "A sufficiently strong password 2026!",
     });
 
@@ -316,7 +314,6 @@ describe("CanonicalAuthService canonical access token validation", () => {
     expect(context).toEqual({
       principal: {
         subject,
-        username: row.username,
         email: row.email,
         emailVerified: true,
         accountStatus: UserAccountStatus.ACTIVE,

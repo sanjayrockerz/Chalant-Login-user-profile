@@ -50,8 +50,6 @@ export class OnboardingMetricsService {
     validation_errors: new Map<string, number>(),
     audit_events: new Map<string, number>(),
     errors: new Map<string, number>(),
-    username_checks: new Map<string, number>(),
-    username_updates: new Map<string, number>(),
     registrations: new Map<string, number>(),
     legal_acceptances: new Map<string, number>(),
   };
@@ -212,52 +210,6 @@ export class OnboardingMetricsService {
       this.incrementCounter("audit_events", labels);
     } else {
       this.incrementCounter("audit_errors", labels);
-    }
-  }
-
-  /**
-   * Record username availability check
-   */
-  recordUsernameCheck(
-    available: boolean,
-    rateLimited: boolean,
-    suggestionsProvided: boolean,
-    tenantId?: string,
-  ): void {
-    const labels: MetricLabels = {
-      endpoint: "username-check",
-      tenant_id: tenantId,
-      operation_type: available ? "available" : "unavailable",
-    };
-
-    this.incrementCounter("username_checks", labels);
-
-    if (rateLimited) {
-      this.recordRateLimitViolation("user", "username-check", tenantId);
-    }
-  }
-
-  /**
-   * Record username update attempt
-   */
-  recordUsernameUpdate(
-    success: boolean,
-    operationType: "create" | "update",
-    tenantId?: string,
-  ): void {
-    const labels: MetricLabels = {
-      endpoint: "username-update",
-      operation_type: operationType,
-      tenant_id: tenantId,
-    };
-
-    this.incrementCounter("username_updates", labels);
-
-    if (!success) {
-      this.incrementCounter("errors", {
-        ...labels,
-        error_type: "username_update_failed",
-      });
     }
   }
 

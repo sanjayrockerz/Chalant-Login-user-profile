@@ -232,6 +232,8 @@ export class UploadContactErrorDto {
  * Canonical response envelope for POST /contacts/upload.
  */
 export class UploadContactsResponseDto {
+  @ApiPropertyOptional({ enum: ["UNAVAILABLE"], description: "Upload accepted. Retry the suggestions read." })
+  profile_availability?: "UNAVAILABLE";
   @ApiProperty({
     description: "Indicates whether the upload succeeded",
     example: true,

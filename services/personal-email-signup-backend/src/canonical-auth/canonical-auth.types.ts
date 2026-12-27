@@ -2,7 +2,7 @@ import { CanonicalPrincipal } from "../identity/identity.types";
 
 export interface RegisterPasswordInput {
   readonly email: string;
-  readonly username: string;
+  readonly username?: string;
   readonly password: string;
 }
 

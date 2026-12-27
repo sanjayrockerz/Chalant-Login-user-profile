@@ -1,3 +1,5 @@
+> **R5A ownership update** — References here to Auth profile editing, username rules, profile flags and rollout procedures for those features are historical. Use [User Profile ownership and routes](../docs/auth-up/R5A-ownership.md). Existing privacy and account policy obligations still apply.
+
 # Privacy: Pronouns and Profile Image Pointer Handling
 
 Scope
