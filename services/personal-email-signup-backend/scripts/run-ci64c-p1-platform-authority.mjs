@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
@@ -434,6 +434,33 @@ async function main() {
   );
   for (const database of [db.freshMigrationUrl, db.upgradeMigrationUrl]) {
     await applySql(database, optionalHandle, "Auth username nullability");
+  }
+  const retirement = readFileSync(
+    join(root, "prisma/migrations/20261228120000_retire_auth_profile_fields/migration.sql"),
+    "utf8",
+  );
+  // A dependent view must stop the migration before any columns are lost.
+  // An enum dependency fails at the final DROP and must roll back the entire DDL.
+  const probe = await connectWithRetry(db.upgradeMigrationUrl);
+  try {
+    await probe.query('CREATE VIEW r4b_reader AS SELECT username FROM public."User"');
+    await assert.rejects(probe.query(retirement), /Unexpected dependency on a retired field/);
+    await probe.query("ROLLBACK");
+    await probe.query("DROP VIEW r4b_reader");
+    await probe.query('CREATE TABLE r4b_history (state public."OnboardingStatus")');
+    await assert.rejects(probe.query(retirement), { code: "2BP01" });
+    await probe.query("ROLLBACK");
+    assert.equal(
+      (await probe.query('SELECT username FROM public."User" WHERE id=$1', [preservedSubject]))
+        .rows[0].username,
+      `upgrade-${preservedSubject}`,
+    );
+    await probe.query("DROP TABLE r4b_history");
+  } finally {
+    await probe.end();
+  }
+  for (const database of [db.freshMigrationUrl, db.upgradeMigrationUrl]) {
+    await applySql(database, retirement, "Auth profile retirement");
   }
   const alignment = spawnSync(
     process.execPath,

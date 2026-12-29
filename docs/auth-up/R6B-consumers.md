@@ -22,4 +22,13 @@ Contact suggestions require CONTACT_PROFILE_ORIGIN and CONTACT_PROFILE_PRIVATE_K
 
 Auth validates a credential. It does not authorize Profile disclosure. Keep bilateral consent, the Auth reservation and Profile permit checks on Anonymous Chat reveal. Do not turn on automatic friend presence or activity. Keep the legacy login identity endpoint separate from public profile data.
 
-Current installations use R2's optional Auth username. Historical pre-R2 seeds can require a synthetic username. Do not append the R4B manifest entry until its matching migration, generated clients, installers, recovery and owner readiness are approved. Community and Profile automatically consume listed migrations.
+## R4B storage retirement
+
+The Auth Prisma model no longer has the nine legacy handle, display and onboarding fields. Profile remains the owner of those values. The R2 schema snapshot is an immutable comparison fixture for historical upgrades. Earlier seeds can still require a synthetic username.
+
+- Fresh databases start with the current model. Do not replay the optional username or retirement migration on that final layout.
+- Upgrade rehearsals apply R2 before `20261228120000_retire_auth_profile_fields`. Community and Profile use the manifest for historical installs. Use compatible Profile and Chat installers and regenerate Auth clients before starting the services.
+- Publishing the migration does not update existing databases. The SQL discards the nine legacy values, both username indexes and the onboarding enum. It does not transfer records to Profile. Before any persistent upgrade, verify Profile mappings and data disposition, retire older readers and writers, review grants and dependent jobs, and verify a restorable backup. Obtain approval for the specific target.
+- The migration owns its transaction and uses a bounded exclusive lock. If it refuses a schema, grant or dependency, resolve the mismatch before retrying. Do not use a cascading drop. After commit, restoring discarded values requires a verified recovery point.
+
+Account eligibility, sessions, terms, declared age, contact consent, lifecycle delivery and Chat disclosure authorization remain Auth responsibilities.

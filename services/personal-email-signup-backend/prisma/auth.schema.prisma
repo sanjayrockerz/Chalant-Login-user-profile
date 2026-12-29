@@ -39,12 +39,6 @@ enum PlatformDesignationState {
   REVOKED
 }
 
-enum OnboardingStatus {
-  NOT_STARTED
-  IN_PROGRESS
-  COMPLETE
-}
-
 enum IdentityProvider {
   PASSWORD
   GOOGLE
@@ -81,26 +75,17 @@ enum SafetyOperationState {
 
 model User {
   id                    String                  @id @default(uuid()) @db.Uuid
-  username              String?                 @unique
-  normalizedUsername    String?                 @unique
-  displayUsername       String?
   email                 String                  @unique
   /// Nullable for provider-only accounts; password accounts use PasswordCredential.
   password              String?
   accountStatus         UserAccountStatus       @default(ACTIVE)
   accountStatusVersion  Int                     @default(0) @map("account_status_version")
   isVerified            Boolean                 @default(false)
-  onboardingStatus      OnboardingStatus        @default(NOT_STARTED) @map("onboarding_status")
-  onboardingCompletedAt DateTime?               @map("onboarding_completed_at")
   // Policy acceptance fields
   termsVersion          String?                 @db.VarChar(64)
   termsAcceptedAt       DateTime?
-  // Optional identity fields (store minimal PII; profile_image_url is a pointer)
-  displayName           String?                 @db.VarChar(255)
+  // Age and contact policy
   declaredAge           Int?
-  profileImageUrl       String?
-  pronouns              String?                 @db.VarChar(64)
-  usernameUpdatedAt     DateTime?
   phone                 String?                 @db.VarChar(20)
   phoneVerifiedAt       DateTime?               @map("phone_verified_at")
   hashedPhone           String?                 @map("hashed_phone") @db.VarChar(64)
