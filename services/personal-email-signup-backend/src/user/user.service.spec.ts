@@ -4,7 +4,6 @@ import { CreateUserDto } from "../auth_cc/dto/create-user.dto";
 // Helper to create complete mock user objects
 const createMockUser = (overrides?: any) => ({
   id: "f47ac10b-58cc-4372-a567-0e02b2c3d479",
-  username: "testuser",
   email: "test@example.com",
   password: "hashedPassword",
   isVerified: false,
@@ -15,13 +14,7 @@ const createMockUser = (overrides?: any) => ({
   phone: null,
   phoneVerifiedAt: null,
   hashedPhone: null,
-  displayName: null,
   declaredAge: null,
-  profileImageUrl: null,
-  pronouns: null,
-  normalizedUsername: null,
-  displayUsername: null,
-  usernameUpdatedAt: null,
   ...overrides,
 });
 
@@ -60,58 +53,6 @@ describe("UserService", () => {
     expect(service).toBeDefined();
   });
 
-  describe("findByUsername", () => {
-    it("should return user when found", async () => {
-      const mockUser = {
-        id: "f47ac10b-58cc-4372-a567-0e02b2c3d479",
-        username: "testuser",
-        email: "test@example.com",
-        password: "hashedPassword",
-        isVerified: false,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        termsVersion: null,
-        termsAcceptedAt: null,
-        phone: null,
-        phoneVerifiedAt: null,
-        hashedPhone: null,
-        displayName: null,
-        declaredAge: null,
-        profileImageUrl: null,
-        pronouns: null,
-        normalizedUsername: null,
-        displayUsername: null,
-        usernameUpdatedAt: null,
-      };
-
-      mockPrismaClient.user.findUnique.mockResolvedValue(mockUser);
-
-      const result = await service.findByUsername("testuser");
-
-      expect(result).toEqual(mockUser);
-      expect(mockPrismaClient.user.findUnique).toHaveBeenCalledWith({
-        where: { username: "testuser" },
-      });
-    });
-
-    it("should return null when user not found", async () => {
-      mockPrismaClient.user.findUnique.mockResolvedValue(null);
-
-      const result = await service.findByUsername("nonexistent");
-
-      expect(result).toBeNull();
-    });
-
-    it("should handle database errors", async () => {
-      const error = new Error("Database error");
-      mockPrismaClient.user.findUnique.mockRejectedValue(error);
-
-      await expect(service.findByUsername("testuser")).rejects.toThrow(
-        "Database error",
-      );
-    });
-  });
-
   describe("findByEmail", () => {
     it("should return user when found", async () => {
       const mockUser = createMockUser();
@@ -134,13 +75,11 @@ describe("UserService", () => {
   describe("createUser", () => {
     it("should create and return user", async () => {
       const createUserDto: CreateUserDto = {
-        username: "newuser",
         email: "new@example.com",
         password: "hashedPassword",
       };
 
       const createdUser = createMockUser({
-        username: "newuser",
         email: "new@example.com",
         password: "hashedPassword",
       });
@@ -150,11 +89,13 @@ describe("UserService", () => {
       const result = await service.createUser(createUserDto);
 
       expect(result).toEqual(createdUser);
+      expect(mockPrismaClient.user.create).toHaveBeenCalledWith({
+        data: { email: createdUser.email, password: createdUser.password, declaredAge: null },
+      });
     });
 
     it("should handle creation errors", async () => {
       const createUserDto: CreateUserDto = {
-        username: "newuser",
         email: "new@example.com",
         password: "hashedPassword",
       };

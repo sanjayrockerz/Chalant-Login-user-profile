@@ -21,12 +21,10 @@ export interface CanonicalPrincipal {
   readonly subject: CanonicalUserId;
   readonly accountStatus: UserAccountStatus;
   readonly email: string;
-  readonly username: string;
   readonly emailVerified: boolean;
 }
 
 export interface CreateCanonicalUserInput {
-  readonly username: string;
   readonly email: string;
   readonly passwordHash: string;
 }

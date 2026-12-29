@@ -57,8 +57,6 @@ interface RankedCandidate {
   matchStrength: number;
   matchSource: ContactIdentifierType;
   discoveredAt: Date;
-  displayName?: string;
-  profileImageUrl?: string | null;
   mutualConnections?: number;
   isActive?: boolean;
   isActionable: boolean;
@@ -175,10 +173,6 @@ export class ContactSuggestionService {
           matchStrength,
           matchSource: match.matchSource,
           discoveredAt,
-          displayName: match.displayName,
-          profileImageUrl:
-            (match as unknown as { profileImageUrl?: string | null })
-              .profileImageUrl ?? null,
           mutualConnections: match.mutualConnections,
           isActive: match.isActive,
           isActionable: match.isActionable,
@@ -236,11 +230,6 @@ export class ContactSuggestionService {
       return empty;
     }
 
-    const userSummaries = await this.repository.fetchUserSummaries(
-      tx,
-      limited.map((candidate) => candidate.suggestedUserId),
-    );
-
     await this.repository.upsertSuggestions(
       tx,
       userId,
@@ -253,7 +242,7 @@ export class ContactSuggestionService {
     );
 
     const decorated = limited.map((candidate) =>
-      this.toSuggestionDtoFromCandidate(candidate, userSummaries),
+      this.toSuggestionDtoFromCandidate(candidate),
     );
 
     const rankingOverrides = await this.resolveRankingOverrides(
@@ -414,21 +403,10 @@ export class ContactSuggestionService {
 
   private toSuggestionDtoFromCandidate(
     candidate: RankedCandidate,
-    summaries: Map<
-      string,
-      { displayName: string | null; profileImageUrl: string | null }
-    >,
   ): ContactSuggestionDto {
-    const summary = summaries.get(candidate.suggestedUserId);
-    const displayName =
-      summary?.displayName ?? candidate.displayName ?? "Suggested Contact";
-    const profileImageUrl =
-      summary?.profileImageUrl ?? candidate.profileImageUrl ?? undefined;
-
     return {
       user_id: String(candidate.suggestedUserId),
-      display_name: displayName,
-      profile_picture_url: profileImageUrl ?? undefined,
+      display_name: "", // populated by Profile after commit
       match_type: candidate.matchType,
       confidence_score: Number(candidate.matchStrength.toFixed(3)),
       match_source: candidate.matchSource,
@@ -531,13 +509,9 @@ export class ContactSuggestionService {
   private toSuggestionDtoFromRecord(
     record: SuggestionRecord,
   ): ContactSuggestionDto {
-    const displayName = record.suggestedUser.displayName ?? "Suggested Contact";
-    const profileImageUrl = record.suggestedUser.profileImageUrl ?? undefined;
-
     return {
       user_id: record.suggestedUserId,
-      display_name: displayName,
-      profile_picture_url: profileImageUrl,
+      display_name: "", // populated by Profile after commit
       match_type:
         record.matchType === MatchType.MUTUAL
           ? MatchType.MUTUAL
@@ -576,7 +550,7 @@ export class ContactSuggestionService {
       has_previous: offset > 0,
     };
 
-    const summary = this.buildSummaryStats(suggestions, generatedAt);
+    const summary = ContactSuggestionService.buildSummaryStats(suggestions, generatedAt);
 
     return {
       suggestions,
@@ -595,7 +569,7 @@ export class ContactSuggestionService {
     };
   }
 
-  private buildSummaryStats(
+  static buildSummaryStats(
     suggestions: ContactSuggestionDto[],
     generatedAt: Date,
   ): ContactSuggestionResponseDto["summary_stats"] {

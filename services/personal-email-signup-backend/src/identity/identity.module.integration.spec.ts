@@ -23,7 +23,6 @@ describeDatabase("IdentityModule PostgreSQL initialization", () => {
       where: { email: "pre-identity@example.test" },
       update: {},
       create: {
-        username: "pre_identity",
         email: "pre-identity@example.test",
       },
     });
@@ -31,6 +30,20 @@ describeDatabase("IdentityModule PostgreSQL initialization", () => {
 
   afterAll(async () => {
     await moduleRef.close();
+  });
+
+  it("omits retired fields on a default account read", async () => {
+    const account = await prisma.user.findUniqueOrThrow({
+      where: { email: "pre-identity@example.test" },
+    });
+    expect(account.email).toBe("pre-identity@example.test");
+    for (const field of [
+      "username", "normalizedUsername", "displayUsername", "usernameUpdatedAt",
+      "displayName", "profileImageUrl", "pronouns", "onboardingStatus",
+      "onboardingCompletedAt",
+    ]) {
+      expect(account).not.toHaveProperty(field);
+    }
   });
 
   it("initializes the real Prisma-backed module and resolves a synthetic principal", async () => {

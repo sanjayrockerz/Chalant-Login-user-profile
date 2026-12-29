@@ -1,3 +1,4 @@
+import { ContactProfileClient } from "./contact-profile.client";
 import { Module } from "@nestjs/common";
 import { PrismaModule } from "../../prisma/prisma.module";
 import { CanonicalAuthModule } from "../canonical-auth/canonical-auth.module";
@@ -34,6 +35,7 @@ import { createLogger } from "winston";
   ],
   controllers: [ContactsController],
   providers: [
+    ContactProfileClient,
     ContactsService,
     ContactsRepository,
     ContactMatchingService,

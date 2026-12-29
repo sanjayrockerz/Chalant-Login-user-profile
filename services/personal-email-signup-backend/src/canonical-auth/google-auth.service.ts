@@ -18,7 +18,6 @@ import {
   GoogleOidcClient,
 } from "./google-oidc.types";
 import { RedisService } from "../redis/redis.service";
-import { usernameForProvider } from "./provider-user.util";
 import { toCanonicalUserId } from "../identity/identity.types";
 
 const GOOGLE_ISSUER = "https://accounts.google.com";
@@ -167,7 +166,6 @@ export class GoogleAuthService {
       if (!principal) {
         try {
           principal = await this.identities.createProviderUser({
-            username: usernameForProvider(identity.email, identity.subject),
             email: identity.email,
             identity: providerIdentity,
           });

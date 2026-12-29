@@ -885,15 +885,6 @@
           "expr": "rate(onboarding_registrations{service=\"personal-email-signup-backend\"}[1h]) * 3600",
           "legendFormat": "Successful Registrations",
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "rate(onboarding_username_checks{service=\"personal-email-signup-backend\"}[1h]) * 3600",
-          "legendFormat": "Username Checks",
-          "refId": "B"
         }
       ],
       "title": "📈 User Registrations",

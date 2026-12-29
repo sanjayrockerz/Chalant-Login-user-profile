@@ -96,9 +96,16 @@ function sign(body) {
 }
 async function subject(verified = true) {
   const id = randomUUID();
+  // Older A1 fixtures can still be installed on the pre-R2 baseline.
+  const { rows } = await admin.query(
+    `SELECT 1 FROM information_schema.columns WHERE table_schema='public'
+     AND table_name='User' AND column_name='username' AND is_nullable='NO'`,
+  );
   await admin.query(
-    'INSERT INTO public."User"(id,username,email,"isVerified","updatedAt") VALUES($1,$2,$3,$4,now())',
-    [id, id, id + "@example.invalid", verified],
+    rows.length
+      ? 'INSERT INTO public."User"(id,username,email,"isVerified","updatedAt") VALUES($1,$1::uuid::text,$2,$3,now())'
+      : 'INSERT INTO public."User"(id,email,"isVerified","updatedAt") VALUES($1,$2,$3,now())',
+    [id, id + "@example.invalid", verified],
   );
   return id;
 }

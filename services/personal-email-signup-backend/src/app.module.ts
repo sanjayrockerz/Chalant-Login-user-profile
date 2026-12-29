@@ -2,8 +2,6 @@ import { Module } from "@nestjs/common";
 import { ConfigModule } from "./config/config.module";
 import { PrismaModule } from "../prisma/prisma.module";
 import { RedisModule } from "./redis/redis.module";
-import { UsernameController } from "./user/username.controller";
-import { ProfileController } from "./user/profile.controller";
 import { APP_GUARD } from "@nestjs/core";
 import { CustomThrottlerGuard } from "./security/custom-throttler.guard";
 import { TermsModule } from "./auth_cc/auth.module";
@@ -23,7 +21,6 @@ import { IdempotencyInterceptor } from "./common/interceptors/idempotency.interc
 import { ContactsModule } from "./contacts/contacts.module";
 import { CanonicalPolicyModule } from "./policies/canonical-policy.module";
 import { CanonicalAuthModule } from "./canonical-auth/canonical-auth.module";
-import { CanonicalProfileService } from "./user/canonical-profile.service";
 import { SafetyOrderingModule } from "./safety-ordering/safety-ordering.module";
 
 @Module({
@@ -48,9 +45,7 @@ import { SafetyOrderingModule } from "./safety-ordering/safety-ordering.module";
     CanonicalPolicyModule,
     SafetyOrderingModule,
   ],
-  controllers: [UsernameController, ProfileController],
   providers: [
-    CanonicalProfileService,
     LoggingInterceptor,
     IdempotencyInterceptor,
     { provide: APP_GUARD, useClass: CustomThrottlerGuard },

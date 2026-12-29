@@ -43,7 +43,6 @@ export interface PersistedContactRecord {
 
 export interface MatchCandidate {
   candidateUserId: string;
-  displayName: string;
   matchType: MatchType;
   matchSource: ContactIdentifierType;
   confidenceScore: number;

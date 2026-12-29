@@ -18,7 +18,6 @@ import { PrismaClient } from "@prisma/client";
 import { RedisService } from "../redis/redis.service"; // Import RedisService
 import { ConfigService } from "../config/config.service";
 import { MetricsService } from "../metrics/metrics.service";
-import { normalizeUsername } from "../user/username-normalize";
 import {
   emitAudit,
   buildAuditEvent,
@@ -28,7 +27,6 @@ import { TermsService } from "./terms.service";
 
 export interface PrismaUser {
   id: string;
-  username: string;
   email: string;
   password: string;
   isVerified: boolean;
@@ -39,7 +37,6 @@ export interface PrismaUser {
 
 export interface User {
   id: string;
-  username: string;
   email: string;
   password: string;
   isVerified: boolean;
@@ -50,7 +47,6 @@ export interface User {
 
 export interface LocalUser {
   id: string;
-  username: string;
   email: string;
   password: string;
   isVerified: boolean;
@@ -91,10 +87,10 @@ export class AuthService {
 
   @Post("login")
   async login(
-    @Body() body: { username: string; password: string },
+    @Body() body: { email: string; password: string },
     @Res() res: Response,
   ) {
-    const user = await this.validateUser(body.username, body.password);
+    const user = await this.validateUser(body.email, body.password);
     if (!user) {
       throw new UnauthorizedException("Invalid credentials");
     }
@@ -169,8 +165,8 @@ export class AuthService {
     }
   }
 
-  async validateUser(username: string, password: string): Promise<any> {
-    const user = await this.userService.findByUsername(username); // Fetch user by username
+  async validateUser(email: string, password: string): Promise<any> {
+    const user = await this.userService.findByEmail(email);
     if (user && (await this.validatePassword(password, user.password))) {
       const { password, ...result } = user; // Exclude password from the result
       return result;
@@ -219,17 +215,6 @@ export class AuthService {
         throw new BadRequestException(
           "Declared age must be provided as a number.",
         );
-      }
-
-      if (createUserDto.profile_image_url) {
-        try {
-          // eslint-disable-next-line no-new
-          new URL(createUserDto.profile_image_url);
-        } catch {
-          throw new BadRequestException(
-            "Profile image URL must be a valid absolute URL.",
-          );
-        }
       }
 
       if (typeof createUserDto.declared_age === "number") {
@@ -317,29 +302,13 @@ export class AuthService {
         }
       }
 
-      // Persist user with only pointer to profile image, and optional display name / pronouns
-      const normalizedUsername =
-        this.configService &&
-        this.configService.get("REQUIRE_USERNAME_NORMALIZATION")
-          ? normalizeUsername(createUserDto.username)
-          : undefined;
-
       const passwordHash = await this.hashPassword(createUserDto.password);
 
       const newUser = await this.userService.createUser({
-        username: createUserDto.username,
-        normalizedUsername: normalizedUsername as any,
-        displayUsername: createUserDto.display_name || createUserDto.username,
         email: createUserDto.email,
         password: passwordHash,
         isVerified: false,
-        // pass through optional identity fields; Prisma schema will need these columns
-        // profile_image_url intentionally only a pointer
-        displayName: createUserDto.display_name as any,
         declaredAge: createUserDto.declared_age as any,
-        profileImageUrl: createUserDto.profile_image_url as any,
-        pronouns: createUserDto.pronouns as any,
-        usernameUpdatedAt: normalizedUsername ? new Date() : undefined,
       });
 
       // Centralized metrics (if the MetricsService is available)
@@ -411,7 +380,7 @@ export class AuthService {
 
   async generateTokens(user: any) {
     const jti = randomUUID(); // Generate a unique identifier for the token
-    const payload = { sub: user.id, username: user.username, jti }; // Include jti in the payload
+    const payload = { sub: user.id, jti }; // Include jti in the payload
 
     const accessToken = this.jwtService.sign(payload, {
       expiresIn: "15m", // Access token expires in 15 minutes

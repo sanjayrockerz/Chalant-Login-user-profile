@@ -79,7 +79,6 @@ describeDatabase("canonical policy acceptance HTTP contract", () => {
       .post("/auth/register")
       .send({
         email,
-        username: `policy_${label}_${Date.now()}`,
         password: "A sufficiently unique passphrase 2026!",
       })
       .expect(201);

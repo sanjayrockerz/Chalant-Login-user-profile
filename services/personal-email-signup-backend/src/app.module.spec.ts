@@ -122,9 +122,24 @@ describe("AppModule", () => {
     const app = moduleRef.createNestApplication();
     await app.init();
 
+    for (const [method, path] of [
+      ["get", "/profile/me"],
+      ["patch", "/profile/me"],
+      ["get", "/profile/onboarding"],
+      ["patch", "/profile/onboarding"],
+      ["post", "/profile/pronouns"],
+      ["post", "/profile/image"],
+      ["get", "/username/available?q=orchid"],
+      ["post", "/username"],
+      ["get", "/api/users/username/availability/orchid"],
+      ["patch", "/api/users/username"],
+    ] as const) {
+      await request(app.getHttpServer() as Server)
+        [method](path)
+        .expect(404);
+    }
     for (const route of [
       "/auth/me",
-      "/profile/me",
       "/contacts/privacy",
       "/profile/policy/accept",
       "/auth/terms/status",

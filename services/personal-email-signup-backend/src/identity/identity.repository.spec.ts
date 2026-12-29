@@ -45,9 +45,9 @@ describe("PrismaIdentityRepository Chat provisioning outbox", () => {
         setup();
 
       if (kind === "password") {
-        await repository.createUser("new-user", "new@example.test", "hash");
+        await repository.createUser("new@example.test", "hash");
       } else {
-        await repository.createProviderUser("new-user", "new@example.test", {
+        await repository.createProviderUser("new@example.test", {
           provider: "GOOGLE",
           issuer: "https://accounts.google.test",
           subject: "sub",
@@ -57,6 +57,8 @@ describe("PrismaIdentityRepository Chat provisioning outbox", () => {
       expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(safetyPrisma.$transaction).toHaveBeenCalledTimes(1);
       expect(userCreate).toHaveBeenCalledTimes(1);
+      expect(userCreate.mock.calls[0][0].data).not.toHaveProperty("username");
+      expect(userCreate.mock.calls[0][0].data).not.toHaveProperty("displayName");
       expect(outboxCreate).toHaveBeenCalledWith({
         data: {
           eventType: "chat.profile.provision.v1",

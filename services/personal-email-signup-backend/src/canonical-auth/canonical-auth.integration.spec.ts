@@ -125,7 +125,11 @@ describeDatabase("canonical password authentication HTTP contract", () => {
       where: { email },
       data: { isVerified: true },
     });
+    expect(registration.body.user).not.toHaveProperty("username");
     const subject = (registration.body as RegistrationBody).user.subject;
+    const account = await prisma.user.findUniqueOrThrow({ where: { id: subject } });
+    expect(account).not.toHaveProperty("username");
+    expect(account).not.toHaveProperty("normalizedUsername");
     authSubjects.push(subject);
     return subject;
   }
@@ -488,7 +492,6 @@ describeDatabase("canonical password authentication HTTP contract", () => {
     const user = await prisma.user.create({
       data: {
         email,
-        username: `phase2a_recovery_${suffix}`,
         password: "old-password-hash",
         isVerified: true,
         passwordCredential: { create: { passwordHash: "old-password-hash" } },
@@ -583,7 +586,6 @@ describeDatabase("canonical password authentication HTTP contract", () => {
     const user = await prisma.user.create({
       data: {
         email,
-        username: `phase2a_recover_${suffix}`,
         password: "old-password-hash",
         isVerified: true,
         passwordCredential: { create: { passwordHash: "old-password-hash" } },
@@ -640,6 +642,13 @@ describeDatabase("canonical password authentication HTTP contract", () => {
       sessionId: session.id,
     });
     expect(await redis.get(redisKey)).toBeNull();
+  });
+
+  it("does not reserve handles supplied by transitional clients", async () => {
+    const suffix = Date.now();
+    const first = await registerAndVerify(`phase2a-a-${suffix}@example.test`, "samehandle");
+    const second = await registerAndVerify(`phase2a-b-${suffix}@example.test`, "samehandle");
+    expect(first).not.toEqual(second);
   });
 
   it("rejects unknown registration and login properties before auth service execution", async () => {

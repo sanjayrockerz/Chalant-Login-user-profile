@@ -22,11 +22,6 @@ const configBaseSchema = z.object({
   REQUIRE_TERMS_ENFORCE_MODE: z.enum(["off", "warn", "enforce"]).default("off"),
   ACTIVE_POLICY_VERSION: z.string().default("v2025-10-07-1"),
 
-  // Username validation
-  REQUIRE_USERNAME_NORMALIZATION: z.boolean().default(true),
-  REQUIRE_USERNAME_DENYLIST: z.boolean().default(true),
-  USERNAME_CHANGE_WINDOW_SECONDS: z.number().default(86400),
-
   // Database
   DATABASE_URL: z.string(),
 
@@ -98,9 +93,6 @@ const configBaseSchema = z.object({
   CONTACTS_ANOMALY_IP_VELOCITY_THRESHOLD: z.number().default(12),
 
   // High velocity detection thresholds
-  USERNAME_ENUMERATION_WINDOW_SECONDS: z.number().default(300),
-  USERNAME_ENUMERATION_IP_THRESHOLD: z.number().default(30),
-  USERNAME_ENUMERATION_GLOBAL_THRESHOLD: z.number().default(200),
   PASSWORD_BRUTE_FORCE_WINDOW_SECONDS: z.number().default(900),
   PASSWORD_BRUTE_FORCE_IP_THRESHOLD: z.number().default(50),
   PASSWORD_BRUTE_FORCE_USER_THRESHOLD: z.number().default(10),

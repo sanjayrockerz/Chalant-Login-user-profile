@@ -22,14 +22,6 @@ export class ConfigService {
             | "enforce") || "off",
         ACTIVE_POLICY_VERSION:
           process.env.ACTIVE_POLICY_VERSION || "v2025-10-07-1",
-        REQUIRE_USERNAME_NORMALIZATION:
-          process.env.REQUIRE_USERNAME_NORMALIZATION === "true",
-        REQUIRE_USERNAME_DENYLIST:
-          process.env.REQUIRE_USERNAME_DENYLIST === "true",
-        USERNAME_CHANGE_WINDOW_SECONDS: parseInt(
-          process.env.USERNAME_CHANGE_WINDOW_SECONDS || "86400",
-          10,
-        ),
         // PrismaService accepts DATABASE_URL_AUTH as the authoritative
         // application database variable, while older deployments use
         // DATABASE_URL. Normalize both names at the configuration boundary
@@ -213,18 +205,6 @@ export class ConfigService {
         ),
         RATE_LIMIT_USER_BLOCK_SECONDS: parseInt(
           process.env.RATE_LIMIT_USER_BLOCK_SECONDS || "300",
-          10,
-        ),
-        USERNAME_ENUMERATION_WINDOW_SECONDS: parseInt(
-          process.env.USERNAME_ENUMERATION_WINDOW_SECONDS || "300",
-          10,
-        ),
-        USERNAME_ENUMERATION_IP_THRESHOLD: parseInt(
-          process.env.USERNAME_ENUMERATION_IP_THRESHOLD || "30",
-          10,
-        ),
-        USERNAME_ENUMERATION_GLOBAL_THRESHOLD: parseInt(
-          process.env.USERNAME_ENUMERATION_GLOBAL_THRESHOLD || "200",
           10,
         ),
         PASSWORD_BRUTE_FORCE_WINDOW_SECONDS: parseInt(

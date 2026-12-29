@@ -3,18 +3,6 @@ import { Injectable, BadRequestException, Logger } from "@nestjs/common";
 import { randomUUID } from "crypto";
 import { trace } from "@opentelemetry/api";
 import {
-  normalizeUsername,
-  isValidUsernameForm,
-  hasConsecutiveSpecials,
-  startsOrEndsWithSpecial,
-  USERNAME_MIN_LENGTH,
-  USERNAME_MAX_LENGTH,
-} from "./normalizers/username.normalizer";
-import {
-  normalizeDisplayName,
-  isValidDisplayName,
-} from "./normalizers/display-name.normalizer";
-import {
   normalizePhone,
   PhoneNormalizationOptions,
   PhoneNormalizationResult,
@@ -62,11 +50,6 @@ export interface OnboardingErrorResponse {
   };
 }
 
-interface DisplayNameValidationOptions {
-  optional?: boolean;
-  minLength?: number;
-  maxLength?: number;
-}
 
 interface PhoneValidationOptions extends PhoneNormalizationOptions {
   required?: boolean;
@@ -82,17 +65,11 @@ export interface RegistrationValidationOptions {
 }
 
 export interface NormalizedRegistrationPayload {
-  username: string;
-  normalizedUsername: string;
   email: string;
   password: string;
-  displayName?: string | null;
-  displayUsername?: string | null;
   declaredAge?: number | null;
   phone?: PhoneNormalizationResult | null;
-  pronouns?: string | null;
   termsVersion?: string | null;
-  profileImageUrl?: string | null;
 }
 
 @Injectable()
@@ -147,101 +124,6 @@ export class OnboardingValidationService {
     /key=[a-zA-Z0-9-_]+/,
     /secret=[a-zA-Z0-9-_]+/,
   ];
-
-  /**
-   * Validate username input with Instagram rules
-   */
-  validateUsername(input: any, context: ValidationContext): ValidationResult {
-    return this.tracer.startActiveSpan("validate-username", (span) => {
-      try {
-        span.setAttributes({
-          "validation.type": "username",
-          "correlation.id": context.correlationId,
-        });
-
-        const errors: ValidationError[] = [];
-        const normalized = normalizeUsername(input?.username ?? input);
-
-        if (this.isBlank(normalized)) {
-          errors.push({
-            field: "username",
-            code: "required",
-            message: "Username is required",
-          });
-          return this.buildValidationResult(false, null, errors, [], context);
-        }
-
-        const length = Array.from(normalized).length;
-        if (length < USERNAME_MIN_LENGTH || length > USERNAME_MAX_LENGTH) {
-          errors.push({
-            field: "username",
-            code: "invalid_length",
-            message: `Username must be between ${USERNAME_MIN_LENGTH} and ${USERNAME_MAX_LENGTH} characters`,
-          });
-        }
-
-        if (length >= USERNAME_MIN_LENGTH && length <= USERNAME_MAX_LENGTH) {
-          if (!isValidUsernameForm(normalized)) {
-            errors.push({
-              field: "username",
-              code: "invalid_characters",
-              message:
-                "Username can only contain letters, numbers, periods, and underscores",
-            });
-          }
-
-          if (hasConsecutiveSpecials(normalized)) {
-            errors.push({
-              field: "username",
-              code: "consecutive_specials",
-              message:
-                "Username cannot contain consecutive periods or underscores",
-            });
-          }
-
-          if (startsOrEndsWithSpecial(normalized)) {
-            errors.push({
-              field: "username",
-              code: "invalid_boundaries",
-              message:
-                "Username cannot start or end with periods or underscores",
-            });
-          }
-        }
-
-        const isValid = errors.length === 0;
-        return this.buildValidationResult(
-          isValid,
-          isValid ? normalized : null,
-          errors,
-          [],
-          context,
-        );
-      } catch (error) {
-        span.recordException(error as Error);
-        this.logger.error("Username validation failed", {
-          error: error.message,
-          correlation_id: context.correlationId,
-        });
-
-        return this.buildValidationResult(
-          false,
-          null,
-          [
-            {
-              field: "username",
-              code: "validation_error",
-              message: "Username validation failed",
-            },
-          ],
-          [],
-          context,
-        );
-      } finally {
-        span.end();
-      }
-    });
-  }
 
   /**
    * Validate email with normalization
@@ -483,84 +365,6 @@ export class OnboardingValidationService {
     });
   }
 
-  validateDisplayName(
-    value: any,
-    fieldName: string,
-    context: ValidationContext,
-    options: DisplayNameValidationOptions = {},
-  ): ValidationResult<string | null> {
-    return this.tracer.startActiveSpan(`validate-${fieldName}`, (span) => {
-      try {
-        span.setAttributes({
-          "validation.type": fieldName,
-          "correlation.id": context.correlationId,
-        });
-
-        const optional = options.optional !== false;
-        const errors: ValidationError[] = [];
-        const normalized = normalizeDisplayName(value);
-
-        if (this.isBlank(value) || normalized.length === 0) {
-          if (optional) {
-            return this.buildValidationResult(true, null, errors, [], context);
-          }
-
-          errors.push({
-            field: fieldName,
-            code: "required",
-            message: `${this.humanizeField(fieldName)} is required`,
-          });
-          return this.buildValidationResult(false, null, errors, [], context);
-        }
-
-        const minLength = options.minLength ?? 1;
-        const maxLength = options.maxLength ?? 80;
-
-        if (!isValidDisplayName(normalized, { minLength, maxLength })) {
-          errors.push({
-            field: fieldName,
-            code: "invalid_length",
-            message: `${this.humanizeField(fieldName)} must be between ${minLength} and ${maxLength} characters`,
-          });
-        }
-
-        const isValid = errors.length === 0;
-        return this.buildValidationResult(
-          isValid,
-          isValid ? normalized : null,
-          errors,
-          [],
-          context,
-        );
-      } catch (error) {
-        span.recordException(error as Error);
-        this.logger.error(
-          `${this.humanizeField(fieldName)} validation failed`,
-          {
-            error: (error as Error).message,
-            correlation_id: context.correlationId,
-          },
-        );
-
-        return this.buildValidationResult(
-          false,
-          null,
-          [
-            {
-              field: fieldName,
-              code: "validation_error",
-              message: `${this.humanizeField(fieldName)} validation failed`,
-            },
-          ],
-          [],
-          context,
-        );
-      } finally {
-        span.end();
-      }
-    });
-  }
-
   validatePhoneNumber(
     value: any,
     fieldName: string,
@@ -753,33 +557,12 @@ export class OnboardingValidationService {
           const warnings: string[] = [];
 
           const normalized: NormalizedRegistrationPayload = {
-            username: "",
-            normalizedUsername: "",
             email: "",
             password: "",
-            displayName: null,
-            displayUsername: null,
             declaredAge: null,
             phone: null,
-            pronouns: null,
             termsVersion: null,
-            profileImageUrl: null,
           };
-
-          const usernameResult = this.validateUsername(
-            { username: input?.username },
-            context,
-          );
-          errors.push(...usernameResult.errors);
-          warnings.push(...usernameResult.warnings);
-          if (usernameResult.isValid && usernameResult.data) {
-            normalized.username = this.normalizeString(
-              input?.username ?? usernameResult.data,
-            );
-            normalized.normalizedUsername = normalizeUsername(
-              usernameResult.data,
-            );
-          }
 
           const emailResult = this.validateEmail(
             { email: input?.email },
@@ -799,30 +582,6 @@ export class OnboardingValidationService {
           warnings.push(...passwordResult.warnings);
           if (passwordResult.isValid && passwordResult.data) {
             normalized.password = passwordResult.data;
-          }
-
-          const displayNameResult = this.validateDisplayName(
-            input?.display_name ?? input?.displayName,
-            "display_name",
-            context,
-            { optional: true, maxLength: 80 },
-          );
-          errors.push(...displayNameResult.errors);
-          warnings.push(...displayNameResult.warnings);
-          if (displayNameResult.isValid) {
-            normalized.displayName = displayNameResult.data;
-          }
-
-          const displayUsernameResult = this.validateDisplayName(
-            input?.displayUsername ?? input?.display_username,
-            "displayUsername",
-            context,
-            { optional: true, maxLength: USERNAME_MAX_LENGTH },
-          );
-          errors.push(...displayUsernameResult.errors);
-          warnings.push(...displayUsernameResult.warnings);
-          if (displayUsernameResult.isValid) {
-            normalized.displayUsername = displayUsernameResult.data;
           }
 
           const phoneResult = this.validatePhoneNumber(
@@ -849,18 +608,9 @@ export class OnboardingValidationService {
             normalized.declaredAge = ageResult.data;
           }
 
-          normalized.pronouns = this.normalizeOptionalString(input?.pronouns);
           normalized.termsVersion = this.normalizeOptionalString(
             input?.terms_version ?? input?.termsVersion,
           );
-          normalized.profileImageUrl = this.normalizeOptionalString(
-            input?.profile_image_url ?? input?.profileImageUrl,
-          );
-
-          if (!normalized.displayUsername) {
-            normalized.displayUsername = normalized.username || null;
-          }
-
           const isValid = errors.length === 0;
           return this.buildValidationResult(
             isValid,

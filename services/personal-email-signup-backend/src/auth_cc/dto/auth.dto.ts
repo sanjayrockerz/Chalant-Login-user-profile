@@ -33,14 +33,12 @@ export class AuthResponseDto {
     type: "object",
     properties: {
       id: { type: "string", example: "f47ac10b-58cc-4372-a567-0e02b2c3d479" },
-      username: { type: "string", example: "johndoe" },
       email: { type: "string", example: "john.doe@example.com" },
       verified: { type: "boolean", example: false },
     },
   })
   user: {
     id: string;
-    username: string;
     email: string;
     verified: boolean;
   };

@@ -14,7 +14,7 @@ import {
   UsePipes,
   ValidationPipe,
 } from "@nestjs/common";
-import { IsEmail, IsString, MaxLength, MinLength } from "class-validator";
+import { IsEmail, IsOptional, IsString, MaxLength, MinLength } from "class-validator";
 import { INDEPENDENT_CHECK, JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { CanonicalAuthService } from "./canonical-auth.service";
 import {
@@ -28,10 +28,12 @@ class RegisterPasswordDto implements RegisterPasswordInput {
   @MaxLength(320)
   email!: string;
 
+  // Transitional input for older clients. Never persisted or used as identity.
+  @IsOptional()
   @IsString()
   @MinLength(1)
   @MaxLength(255)
-  username!: string;
+  username?: string;
 
   @IsString()
   @MinLength(1)

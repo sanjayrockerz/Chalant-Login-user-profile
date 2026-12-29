@@ -4,28 +4,15 @@ import {
   IsNotEmpty,
   MinLength,
   IsOptional,
-  IsUrl,
   IsString,
 } from "class-validator";
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 import {
   NormalizedDeclaredAge,
-  NormalizedDisplayName,
   NormalizedPhoneNumber,
-  NormalizedUsername,
 } from "../../validation/decorators";
 
 export class CreateUserDto {
-  @ApiProperty({
-    description: "Username for the user account",
-    example: "johndoe",
-    minLength: 1,
-    type: "string",
-  })
-  @IsNotEmpty()
-  @NormalizedUsername()
-  username: string;
-
   @ApiProperty({
     description: "Valid email address for the user",
     example: "john.doe@example.com",
@@ -35,13 +22,6 @@ export class CreateUserDto {
   @IsEmail()
   email: string;
 
-  @ApiPropertyOptional({
-    description:
-      "Optional display username. If provided, will be stored alongside normalized username.",
-  })
-  @IsOptional()
-  @NormalizedDisplayName({ optional: true, maxLength: 30, minLength: 1 })
-  displayUsername?: string;
   @ApiProperty({
     description: "Password for the user account",
     example: "securePassword123",
@@ -51,16 +31,6 @@ export class CreateUserDto {
   @IsNotEmpty()
   @MinLength(6)
   password: string;
-
-  @ApiProperty({
-    description: "Display name to show in the product (optional, free-form)",
-    example: "John Doe",
-    required: false,
-    type: "string",
-  })
-  @IsOptional()
-  @NormalizedDisplayName()
-  display_name?: string;
 
   @ApiPropertyOptional({
     description:
@@ -81,29 +51,6 @@ export class CreateUserDto {
   @IsOptional()
   @NormalizedDeclaredAge({ optional: true, min: 0, max: 120 })
   declared_age?: number;
-
-  @ApiProperty({
-    description:
-      "Pointer URL to the user profile image stored in an external media service (only store pointer here).",
-    example: "https://media.example.com/avatars/abcd.jpg",
-    required: false,
-    type: "string",
-    format: "uri",
-  })
-  @IsOptional()
-  @IsUrl()
-  profile_image_url?: string;
-
-  @ApiProperty({
-    description:
-      "Optional pronouns string, free-form (e.g., he/him, they/them).",
-    example: "they/them",
-    required: false,
-    type: "string",
-  })
-  @IsOptional()
-  @IsString()
-  pronouns?: string;
 
   @ApiProperty({
     description:

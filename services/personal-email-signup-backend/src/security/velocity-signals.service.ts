@@ -4,11 +4,6 @@ import { RateLimiterService } from "../rate_limiter/rate_limiter.service";
 import { ConfigService } from "../config/config.service";
 import { MetricsService } from "../metrics/metrics.service";
 
-interface UsernameEnumerationParams {
-  ipAddress: string;
-  correlationId?: string;
-}
-
 interface BruteForceParams {
   ipAddress: string;
   userIdentifier: string;
@@ -25,60 +20,6 @@ export class VelocitySignalsService {
     private readonly config: ConfigService,
     private readonly metrics: MetricsService,
   ) {}
-
-  async trackUsernameEnumeration(
-    params: UsernameEnumerationParams,
-  ): Promise<void> {
-    const windowSeconds = Number(
-      this.config.get("USERNAME_ENUMERATION_WINDOW_SECONDS") ?? 300,
-    );
-    const ipThreshold = Number(
-      this.config.get("USERNAME_ENUMERATION_IP_THRESHOLD") ?? 30,
-    );
-    const globalThreshold = Number(
-      this.config.get("USERNAME_ENUMERATION_GLOBAL_THRESHOLD") ?? 200,
-    );
-
-    const ipHash = this.hashIdentifier(params.ipAddress);
-
-    const [ipWindow, globalWindow] = await Promise.all([
-      this.rateLimiter.incrementWindowCounter(
-        "username_enum_ip",
-        ipHash,
-        windowSeconds,
-      ),
-      this.rateLimiter.incrementWindowCounter(
-        "username_enum_global",
-        "global",
-        windowSeconds,
-      ),
-    ]);
-
-    if (ipWindow.count > ipThreshold) {
-      this.metrics.incrementSuspiciousEvent(
-        "username_enumeration_ip",
-        ipWindow.count > ipThreshold * 1.5 ? "high" : "medium",
-      );
-      this.logger.warn("Username enumeration velocity threshold exceeded", {
-        correlationId: params.correlationId,
-        ipHash,
-        windowSeconds,
-        count: ipWindow.count,
-      });
-    }
-
-    if (globalWindow.count > globalThreshold) {
-      this.metrics.incrementSuspiciousEvent(
-        "username_enumeration_global",
-        globalWindow.count > globalThreshold * 1.5 ? "high" : "medium",
-      );
-      this.logger.warn("Global username enumeration surge detected", {
-        correlationId: params.correlationId,
-        windowSeconds,
-        count: globalWindow.count,
-      });
-    }
-  }
 
   async trackBruteForceAttempt(params: BruteForceParams): Promise<void> {
     const windowSeconds = Number(

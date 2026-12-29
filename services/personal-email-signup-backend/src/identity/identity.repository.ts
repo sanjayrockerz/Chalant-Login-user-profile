@@ -13,7 +13,6 @@ import { CanonicalUserId, ProviderIdentityKey } from "./identity.types";
 
 export interface IdentityUserRecord {
   id: string;
-  username: string;
   email: string;
   isVerified: boolean;
   accountStatus: UserAccountStatus;
@@ -21,20 +20,13 @@ export interface IdentityUserRecord {
 
 export interface IdentityRepositoryPort {
   createUser(
-    username: string,
     email: string,
     passwordHash: string,
   ): Promise<IdentityUserRecord>;
   createProviderUser(
-    username: string,
     email: string,
     provider: ProviderIdentityKey,
-    displayName?: string,
   ): Promise<IdentityUserRecord>;
-  setDisplayNameIfMissing(
-    userId: CanonicalUserId,
-    displayName: string,
-  ): Promise<void>;
   findUserById(userId: CanonicalUserId): Promise<IdentityUserRecord | null>;
   findByProviderIdentity(
     identity: ProviderIdentityKey,
@@ -63,14 +55,12 @@ function isUniqueConstraintError(error: unknown): boolean {
 
 function toRecord(user: {
   id: string;
-  username: string;
   email: string;
   isVerified: boolean;
   accountStatus: UserAccountStatus;
 }): IdentityUserRecord {
   return {
     id: user.id,
-    username: user.username,
     email: user.email,
     isVerified: user.isVerified,
     accountStatus: user.accountStatus,
@@ -85,7 +75,6 @@ export class PrismaIdentityRepository implements IdentityRepositoryPort {
   ) {}
 
   async createUser(
-    username: string,
     email: string,
     passwordHash: string,
   ): Promise<IdentityUserRecord> {
@@ -93,7 +82,6 @@ export class PrismaIdentityRepository implements IdentityRepositoryPort {
       const user = await this.safetyPrisma.$transaction(async (transaction) => {
         const created = await transaction.user.create({
           data: {
-            username,
             email,
             password: passwordHash,
             passwordCredential: { create: { passwordHash } },
@@ -120,21 +108,17 @@ export class PrismaIdentityRepository implements IdentityRepositoryPort {
   }
 
   async createProviderUser(
-    username: string,
     email: string,
     provider: ProviderIdentityKey,
-    displayName?: string,
   ): Promise<IdentityUserRecord> {
     try {
       const user = await this.safetyPrisma.$transaction(async (transaction) => {
         const created = await transaction.user.create({
           data: {
-            username,
             email,
             password: null,
             isVerified: true,
             accountStatus: UserAccountStatus.ACTIVE,
-            ...(displayName ? { displayName } : {}),
             identityLinks: {
               create: {
                 provider: provider.provider,
@@ -164,16 +148,6 @@ export class PrismaIdentityRepository implements IdentityRepositoryPort {
     }
   }
 
-  async setDisplayNameIfMissing(
-    userId: CanonicalUserId,
-    displayName: string,
-  ): Promise<void> {
-    await this.prisma.user.updateMany({
-      where: { id: userId, displayName: null },
-      data: { displayName },
-    });
-  }
-
   async findUserById(
     userId: CanonicalUserId,
   ): Promise<IdentityUserRecord | null> {
@@ -181,7 +155,6 @@ export class PrismaIdentityRepository implements IdentityRepositoryPort {
       where: { id: userId },
       select: {
         id: true,
-        username: true,
         email: true,
         isVerified: true,
         accountStatus: true,
@@ -201,7 +174,6 @@ export class PrismaIdentityRepository implements IdentityRepositoryPort {
         user: {
           select: {
             id: true,
-            username: true,
             email: true,
             isVerified: true,
             accountStatus: true,

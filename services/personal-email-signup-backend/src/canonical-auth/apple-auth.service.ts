@@ -13,7 +13,6 @@ import { IdentityService } from "../identity/identity.service";
 import { IdentityConflictError } from "../identity/identity.errors";
 import { RedisService } from "../redis/redis.service";
 import { CanonicalAuthService } from "./canonical-auth.service";
-import { usernameForProvider } from "./provider-user.util";
 import { toCanonicalUserId } from "../identity/identity.types";
 import {
   APPLE_OIDC_CLIENT,
@@ -36,8 +35,8 @@ function verifiedEmail(claims: AppleIdTokenClaims): string | undefined {
   return verified && claims.email ? claims.email.toLowerCase() : undefined;
 }
 
-function parseDisplayName(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
+function validateOptionalName(raw: string | undefined): void {
+  if (!raw) return;
   let user: AppleUserPayload;
   try {
     user = JSON.parse(raw) as AppleUserPayload;
@@ -49,7 +48,6 @@ function parseDisplayName(raw: string | undefined): string | undefined {
   const name = `${first} ${last}`.trim();
   if (name.length > 255)
     throw new BadRequestException("Apple profile data is invalid");
-  return name || undefined;
 }
 
 function validateClaims(
@@ -164,7 +162,7 @@ export class AppleAuthService {
           );
         }
       }
-      const displayName = parseDisplayName(input.user);
+      validateOptionalName(input.user);
       const providerIdentity = {
         provider: IdentityProvider.APPLE,
         issuer: APPLE_ISSUER,
@@ -198,13 +196,8 @@ export class AppleAuthService {
         }
         try {
           principal = await this.identities.createProviderUser({
-            username: usernameForProvider(
-              tokenClaims.email,
-              tokenClaims.subject,
-            ),
             email: tokenClaims.email,
             identity: providerIdentity,
-            displayName,
           });
         } catch (error) {
           if (error instanceof IdentityConflictError) {
@@ -218,11 +211,6 @@ export class AppleAuthService {
           }
           if (!principal) throw error;
         }
-      } else if (displayName) {
-        await this.identities.setDisplayNameIfMissing(
-          principal.subject,
-          displayName,
-        );
       }
       if (principal.accountStatus !== "ACTIVE") {
         throw new UnauthorizedException("Account is not active");

@@ -9,7 +9,6 @@ import { RedisService } from "../redis/redis.service";
 
 export interface LocalUser {
   id: string;
-  username: string;
   email: string;
   password: string;
   isVerified: boolean;
@@ -21,14 +20,7 @@ export interface LocalUser {
   phoneVerifiedAt?: Date | null;
   hashedPhone?: string | null;
   // Optional identity fields
-  displayName?: string | null;
   declaredAge?: number | null;
-  profileImageUrl?: string | null;
-  pronouns?: string | null;
-  // Normalized/display username fields
-  normalizedUsername?: string | null;
-  displayUsername?: string | null;
-  usernameUpdatedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -55,32 +47,6 @@ export class UserService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async findByUsername(username: string): Promise<LocalUser | null> {
-    try {
-      const user = await this.prisma.user.findUnique({ where: { username } });
-      return user ? this.mapPrismaUserToLocalUser(user) : null;
-    } catch (error) {
-      console.error("Error finding user by username:", error);
-      throw new Error("Database error while finding user by username");
-    }
-  }
-
-  async findByNormalizedUsername(
-    normalized: string,
-  ): Promise<LocalUser | null> {
-    try {
-      const user = await this.prisma.user.findUnique({
-        where: { normalizedUsername: normalized } as any,
-      });
-      return user ? this.mapPrismaUserToLocalUser(user) : null;
-    } catch (error) {
-      console.error("Error finding user by normalized username:", error);
-      throw new Error(
-        "Database error while finding user by normalized username",
-      );
-    }
-  }
-
   async findByEmail(email: string): Promise<LocalUser | null> {
     try {
       const user = await this.prisma.user.findUnique({ where: { email } });
@@ -102,16 +68,9 @@ export class UserService implements OnModuleInit, OnModuleDestroy {
     try {
       const createdUser = await this.prisma.user.create({
         data: {
-          username: userData.username as string,
-          normalizedUsername: (userData as any).normalizedUsername || null,
-          displayUsername: (userData as any).displayUsername || null,
           email: userData.email as string,
           password: userData.password as string,
-          displayName: userData.displayName || null,
           declaredAge: userData.declaredAge || null,
-          profileImageUrl: userData.profileImageUrl || null,
-          pronouns: userData.pronouns || null,
-          usernameUpdatedAt: (userData as any).usernameUpdatedAt || null,
         },
       });
       return this.mapPrismaUserToLocalUser(createdUser);
@@ -123,12 +82,12 @@ export class UserService implements OnModuleInit, OnModuleDestroy {
 
   async updateUser(
     id: string,
-    updatedData: Partial<LocalUser>,
+    updatedData: Pick<LocalUser, "isVerified">,
   ): Promise<LocalUser> {
     try {
       const updatedUser = await this.prisma.user.update({
         where: { id },
-        data: updatedData,
+        data: { isVerified: updatedData.isVerified },
       });
       return this.mapPrismaUserToLocalUser(updatedUser);
     } catch (error) {
@@ -195,7 +154,6 @@ export class UserService implements OnModuleInit, OnModuleDestroy {
   private mapPrismaUserToLocalUser(user: any): LocalUser {
     return {
       id: user.id,
-      username: user.username,
       email: user.email,
       password: user.password,
       isVerified: user.isVerified,
@@ -204,13 +162,7 @@ export class UserService implements OnModuleInit, OnModuleDestroy {
       phone: (user as any).phone || null,
       phoneVerifiedAt: (user as any).phoneVerifiedAt || null,
       hashedPhone: (user as any).hashedPhone || null,
-      displayName: user.displayName || null,
       declaredAge: user.declaredAge || null,
-      profileImageUrl: user.profileImageUrl || null,
-      pronouns: user.pronouns || null,
-      normalizedUsername: user.normalizedUsername || null,
-      displayUsername: user.displayUsername || null,
-      usernameUpdatedAt: user.usernameUpdatedAt || null,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     };

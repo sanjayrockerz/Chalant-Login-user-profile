@@ -1,3 +1,6 @@
+import { AnomalousContactUploadException } from "./exceptions/contact.exceptions";
+import { ContactProfileClient } from "./contact-profile.client";
+import { ContactSuggestionService } from "./contact-suggestion.service";
 import {
   Controller,
   Post,
@@ -8,6 +11,7 @@ import {
   Request,
   UseGuards,
   HttpStatus,
+  HttpException,
   HttpCode,
   ValidationPipe,
   UsePipes,
@@ -92,6 +96,7 @@ function headerValue(
 export class ContactsController {
   constructor(
     private readonly contactsService: ContactsService,
+    private readonly profiles: ContactProfileClient,
     private readonly observabilityService: ContactsObservabilityService,
     private readonly htmlSanitizer: HtmlSanitizerService,
   ) {}
@@ -262,12 +267,24 @@ export class ContactsController {
         },
       );
 
+      let unavailable = false;
+      try {
+        legacyResult.suggestions = await this.profiles.visible(
+          userId, headerValue(req, "authorization", ""), legacyResult.suggestions,
+        );
+      } catch {
+        // The upload already committed. Keep its receipt, withhold all
+        // candidates and direct clients to retry the read, never the upload.
+        legacyResult.suggestions = [];
+        unavailable = true;
+      }
       const processingTime = Date.now() - startTime;
       const response = this.buildUploadContactsResponse(
         legacyResult,
         correlationId,
       );
 
+      if (unavailable) response.profile_availability = "UNAVAILABLE";
       this.observabilityService.trackContactUpload({
         uploadId: legacyResult.upload_batch_id,
         userId,
@@ -351,6 +368,8 @@ export class ContactsController {
         errorMessage: error instanceof Error ? error.message : "unknown_error",
       });
 
+      if (error instanceof AnomalousContactUploadException)
+        throw new HttpException(error.message, error.status);
       throw error;
     }
   }
@@ -555,10 +574,26 @@ export class ContactsController {
     const correlationId = headerValue(req, "x-correlation-id", "unknown");
     const tenantId = headerValue(req, "x-tenant-id", "default");
 
-    return this.contactsService.getSuggestions(userId, query, {
+    const page = await this.contactsService.getSuggestions(userId, query, {
       correlationId,
       tenantId,
     });
+    page.suggestions = await this.profiles.visible(
+      userId, headerValue(req, "authorization", ""), page.suggestions,
+    );
+    page.summary_stats = ContactSuggestionService.buildSummaryStats(
+      page.suggestions, new Date(page.generated_at),
+    );
+    // A page can be empty after visibility filtering. Keep continuation
+    // based on the original window, without disclosing raw match counts.
+    if (page.pagination.has_previous || page.pagination.has_next) {
+      delete page.pagination.total;
+      delete page.pagination.total_pages;
+    } else {
+      page.pagination.total = page.suggestions.length;
+      page.pagination.total_pages = page.suggestions.length ? 1 : 0;
+    }
+    return page;
   }
 
   /**

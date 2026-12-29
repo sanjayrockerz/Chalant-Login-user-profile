@@ -91,13 +91,13 @@ export class EmailService {
 
   async sendWelcome(
     email: string,
-    username: string,
+    recipientName: string,
     options: EmailOptions = {},
   ): Promise<EmailDeliveryResult> {
     return this.send(
       email,
       "Welcome",
-      `Welcome, ${this.safeText(username)}.`,
+      `Welcome, ${this.safeText(recipientName)}.`,
       options,
     );
   }

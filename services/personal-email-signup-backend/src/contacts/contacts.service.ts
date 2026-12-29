@@ -289,7 +289,7 @@ export class ContactsService {
         this.withContext(context),
       );
 
-      if (error instanceof InvalidPhoneException) {
+      if (error instanceof InvalidPhoneException || error instanceof AnomalousContactUploadException) {
         throw error;
       }
 

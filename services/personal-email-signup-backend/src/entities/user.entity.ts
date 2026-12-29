@@ -17,23 +17,12 @@
 export interface User {
   id: string;
   email: string;
-  username: string;
   password: string;
   isVerified: boolean;
   verificationToken?: string | null;
 
-  // Profile fields
-  displayName?: string | null;
+  // Age and policy acceptance
   declaredAge?: number | null;
-  profileImageUrl?: string | null;
-  pronouns?: string | null;
-
-  // Username management
-  normalizedUsername?: string | null;
-  displayUsername?: string | null;
-  usernameUpdatedAt?: Date | null;
-
-  // Policy acceptance
   termsVersion?: string | null;
   termsAcceptedAt?: Date | null;
 
@@ -48,17 +37,10 @@ export interface User {
 export class User {
   id: string;
   email: string;
-  username: string;
   password: string;
   isVerified: boolean;
   verificationToken?: string | null;
-  displayName?: string | null;
   declaredAge?: number | null;
-  profileImageUrl?: string | null;
-  pronouns?: string | null;
-  normalizedUsername?: string | null;
-  displayUsername?: string | null;
-  usernameUpdatedAt?: Date | null;
   termsVersion?: string | null;
   termsAcceptedAt?: Date | null;
   createdAt: Date;

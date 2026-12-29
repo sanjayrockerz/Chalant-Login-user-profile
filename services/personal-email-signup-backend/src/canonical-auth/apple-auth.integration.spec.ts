@@ -144,7 +144,7 @@ describeDatabase("Apple canonical authentication", () => {
     return result.body as AppleSessionBody;
   }
 
-  it("creates a passwordless private-relay user, captures first name, and authenticates /auth/me", async () => {
+  it("creates a passwordless private-relay user, ignores social names, and authenticates /auth/me", async () => {
     emails.push(claims.email);
     const state = await begin();
     const tokens = await callback(
@@ -157,7 +157,8 @@ describeDatabase("Apple canonical authentication", () => {
     });
     expect(stored?.password).toBeNull();
     expect(stored?.passwordCredential).toBeNull();
-    expect(stored?.displayName).toBe("Ada Apple");
+    expect(stored).not.toHaveProperty("displayName");
+    expect(stored).not.toHaveProperty("username");
     expect(stored?.identityLinks[0].provider).toBe(IdentityProvider.APPLE);
     await request(server)
       .get("/auth/me")
@@ -190,7 +191,8 @@ describeDatabase("Apple canonical authentication", () => {
     const stored = await prisma.user.findUnique({
       where: { email: claims.email },
     });
-    expect(stored?.displayName).toBe("First");
+    expect(stored).not.toHaveProperty("displayName");
+    expect(stored).not.toHaveProperty("username");
   });
 
   it("rejects an issuer mismatch and does not auto-link an existing password account", async () => {
@@ -203,7 +205,6 @@ describeDatabase("Apple canonical authentication", () => {
     await prisma.user.create({
       data: {
         email: claims.email,
-        username: `existing_${Date.now()}`,
         password: "legacy-hash",
         isVerified: true,
       },

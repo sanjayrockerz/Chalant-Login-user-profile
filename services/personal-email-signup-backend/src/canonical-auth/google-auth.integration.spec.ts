@@ -168,6 +168,8 @@ describeDatabase("Google canonical authentication", () => {
     });
     expect(tokens.user.subject).toBe(stored?.id);
     expect(stored?.password).toBeNull();
+    expect(stored).not.toHaveProperty("username");
+    expect(tokens.user).not.toHaveProperty("username");
     expect(stored?.passwordCredential).toBeNull();
     expect(stored?.identityLinks).toHaveLength(1);
     expect(stored?.identityLinks[0].provider).toBe(IdentityProvider.GOOGLE);
@@ -222,7 +224,6 @@ describeDatabase("Google canonical authentication", () => {
     await prisma.user.create({
       data: {
         email,
-        username: `existing_${Date.now()}`,
         password: "legacy-hash",
         isVerified: true,
       },

@@ -1,5 +1,26 @@
 import { Module, Global } from "@nestjs/common";
-import { PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
+
+// R4A keeps the database intact. Exclude retired fields from implicit reads
+// and mutation results on both clients, including during client regeneration.
+const retiredProfileFields = [
+  "username",
+  "normalizedUsername",
+  "displayUsername",
+  "usernameUpdatedAt",
+  "displayName",
+  "profileImageUrl",
+  "pronouns",
+  "onboardingStatus",
+  "onboardingCompletedAt",
+];
+const omit = {
+  user: Object.fromEntries(
+    retiredProfileFields
+      .filter((field) => field in Prisma.UserScalarFieldEnum)
+      .map((field) => [field, true]),
+  ),
+};
 
 function requireDatabaseUrl(name: string): string {
   const value = process.env[name];
@@ -75,6 +96,7 @@ export class PrismaService extends PrismaClient {
         "DATABASE_URL_AUTH must be configured before Prisma starts",
       );
     super({
+      omit,
       datasources: {
         db: {
           url: databaseUrl,
@@ -110,7 +132,7 @@ export class PrismaService extends PrismaClient {
 export class AuthSafetyPrismaService extends PrismaClient {
   constructor() {
     const databaseUrl = requireDatabaseUrl("AUTH_SAFETY_DATABASE_URL");
-    super({ datasources: { db: { url: databaseUrl } } });
+    super({ omit, datasources: { db: { url: databaseUrl } } });
   }
 
   async onModuleInit() {

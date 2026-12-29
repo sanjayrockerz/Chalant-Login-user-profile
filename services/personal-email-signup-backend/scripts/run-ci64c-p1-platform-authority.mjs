@@ -426,6 +426,15 @@ async function main() {
     migrationSql,
     "fresh designation migration",
   );
+  // Replay R2 after the legacy seed, before testing the current Auth model.
+  const optionalHandle = execFileSync(
+    "cat",
+    [join(root, "prisma/migrations/20261227120000_optional_auth_username/migration.sql")],
+    { encoding: "utf8" },
+  );
+  for (const database of [db.freshMigrationUrl, db.upgradeMigrationUrl]) {
+    await applySql(database, optionalHandle, "Auth username nullability");
+  }
   const alignment = spawnSync(
     process.execPath,
     [
@@ -482,7 +491,7 @@ async function main() {
   const upgradeVerify = await connectWithRetry(db.upgradeMigrationUrl);
   try {
     const rows = await upgradeVerify.query(
-      `SELECT id::text,username,email,"isVerified" FROM public."User" WHERE id=$1::uuid`,
+      `SELECT id::text,email,"isVerified" FROM public."User" WHERE id=$1::uuid`,
       [preservedSubject],
     );
     assert.equal(
@@ -491,6 +500,8 @@ async function main() {
       "upgrade must preserve pre-existing account data",
     );
     assert.equal(rows.rows[0].id, preservedSubject);
+    assert.equal(rows.rows[0].email, `upgrade-${preservedSubject}@example.invalid`);
+    assert.equal(rows.rows[0].isVerified, false);
     const assignments = await upgradeVerify.query(
       "SELECT count(*)::int AS count FROM public.platform_designation_facts",
     );

@@ -248,16 +248,18 @@ export class PaginationDto {
   limit: number;
 
   @ApiProperty({
+    required: false,
     description: "Total number of suggestions available",
     example: 87,
   })
-  total: number;
+  total?: number;
 
   @ApiProperty({
+    required: false,
     description: "Total number of pages available",
     example: 5,
   })
-  total_pages: number;
+  total_pages?: number;
 
   @ApiProperty({
     description: "Whether there are more pages available",

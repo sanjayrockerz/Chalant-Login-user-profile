@@ -36,7 +36,6 @@ describeDatabase("identity persistence contract", () => {
   it("persists a user, separated password credential, and provider identity uniquely", async () => {
     const suffix = randomUUID();
     const principal = await service.createCanonicalUser({
-      username: `phase1_${suffix.slice(0, 8)}`,
       email: `${suffix}@example.test`,
       passwordHash: "test-only-argon2id-hash",
     });
@@ -65,7 +64,6 @@ describeDatabase("identity persistence contract", () => {
   it("rejects concurrent duplicate provider links and duplicate source-qualified mappings", async () => {
     const suffix = randomUUID();
     const principal = await service.createCanonicalUser({
-      username: `phase1_${suffix.slice(0, 8)}`,
       email: `${suffix}@example.test`,
       passwordHash: "test-only-argon2id-hash",
     });
@@ -103,7 +101,6 @@ describeDatabase("identity persistence contract", () => {
       originalId: suffix,
     });
     const other = await service.createCanonicalUser({
-      username: `phase1_other_${suffix.slice(0, 8)}`,
       email: `other-${suffix}@example.test`,
       passwordHash: "test-only-argon2id-hash",
     });

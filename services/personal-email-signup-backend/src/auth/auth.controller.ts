@@ -127,7 +127,6 @@ export class AuthController {
     // TODO: Add request validation
     // - Validate email format and uniqueness
     // - Validate password strength
-    // - Validate username format and uniqueness
     // - Check terms acceptance if required
 
     const registerRequest: RegisterRequest = {

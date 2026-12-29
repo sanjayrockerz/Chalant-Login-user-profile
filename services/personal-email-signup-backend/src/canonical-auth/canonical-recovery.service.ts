@@ -1,3 +1,4 @@
+import { accountInputs } from "../security/password-policy/account-inputs";
 import {
   Injectable,
   Logger,
@@ -169,7 +170,6 @@ export class CanonicalRecoveryService {
         select: {
           id: true,
           email: true,
-          username: true,
           isVerified: true,
           accountStatus: true,
         },
@@ -186,7 +186,7 @@ export class CanonicalRecoveryService {
       }
 
       const policy = await this.passwordPolicy.evaluate(password, {
-        userInputs: [user.email, user.username],
+        userInputs: accountInputs(user.email),
         skipHIBP: true,
       });
       if (!policy.compliant || !policy.hash) {
