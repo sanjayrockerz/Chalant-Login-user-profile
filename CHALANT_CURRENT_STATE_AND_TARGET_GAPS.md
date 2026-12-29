@@ -1,5 +1,7 @@
 # Chalant — Current State and Target Gaps
 
+> **Historical record.** This snapshot predates Auth profile storage retirement. See the [current ownership and migration guidance](docs/auth-up/R5A-ownership.md#r5b-closeout).
+
 **Evidence snapshot:** application source is local `main` at `9da0f96` and is unchanged in `origin/main` at `abe21cfa`. `origin/main` is two documentation commits ahead of the local branch: `ff339f4` and `abe21cfa`. The working tree was clean before this document was created. No production data, live provider, production SMTP, production database, credential rotation, deployment, commit, or push was performed.
 
 This document reconciles the historical security audit and roadmap with executable R3 source, NestJS registration, Prisma schema, local checks, and GitHub Actions evidence. Historical documents remain useful context, not current-state authority.

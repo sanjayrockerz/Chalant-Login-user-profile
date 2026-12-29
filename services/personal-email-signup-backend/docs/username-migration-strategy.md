@@ -1,5 +1,7 @@
 # Instagram-Style Username Migration and Backfill Strategy
 
+> **Historical record.** This username backfill is obsolete. Do not run it against Auth. See the [current ownership and migration guidance](../../../docs/auth-up/R5A-ownership.md#r5b-closeout).
+
 ## Overview
 This document outlines the comprehensive strategy for migrating existing usernames to Instagram-style rules with case-insensitive uniqueness while ensuring zero-downtime deployment and handling edge cases.
 

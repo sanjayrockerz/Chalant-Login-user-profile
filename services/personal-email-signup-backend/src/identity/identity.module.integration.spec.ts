@@ -32,7 +32,7 @@ describeDatabase("IdentityModule PostgreSQL initialization", () => {
     await moduleRef.close();
   });
 
-  it("omits retired fields on a default account read", async () => {
+  it("returns only account data on a default read without an omit filter", async () => {
     const account = await prisma.user.findUniqueOrThrow({
       where: { email: "pre-identity@example.test" },
     });

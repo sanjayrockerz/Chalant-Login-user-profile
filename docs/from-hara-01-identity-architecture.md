@@ -1,5 +1,7 @@
 # Chalant Identity: Current Architecture and Integration Contract
 
+> **Historical record.** This snapshot predates Auth profile storage retirement. See the [current ownership and migration guidance](auth-up/R5A-ownership.md#r5b-closeout).
+
 **Evidence snapshot:** application source/configuration is `origin/main` at `9da0f96fa27636951e947db7c83f54635d3963c5`, fetched on 2026-10-15. Local `HEAD` is `ff339f4e02a5e5bac175bb00fac3a12109e4d19d`, a docs-only commit one commit ahead of `origin/main`; the application tree is unchanged from the inspected remote SHA. Node `v22.23.1`, npm `10.9.8`. The pre-existing untracked `CHALANT_LOGIN_USER_PROFILE_REPOSITORY_CONTEXT.md` was preserved. This revision now includes source inspection, successful isolated package/build/unit checks, a failed migration rehearsal against an ephemeral Postgres 15 container, and current GitHub Actions evidence. No live database, production probe, real account, SMTP, OAuth provider or external load test was used.
 
 **Evidence labels:** **Verified** means directly visible in this revision's source/config/schema. **Inference** means a consequence inferred from those facts and requiring a targeted test or deployment evidence. **Decision/evidence required** means the repository cannot answer it. Proposed designs are marked **Target** and are not present implementation.

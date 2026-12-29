@@ -1,5 +1,7 @@
 # AUTH-UP-R3 · Local API retirement
 
+> **Historical record.** This snapshot predates Auth profile storage retirement. See the [current ownership and migration guidance](R5A-ownership.md#r5b-closeout).
+
 Auth no longer registers its ProfileController, UsernameController or CanonicalProfileService. The duplicate operations below return 404 from the local application. The old implementation files and their isolated test fixtures remain unregistered. The database columns, grants for existing fields, and historical migrations remain intact. No hosted configuration or data was changed.
 
 | Former Auth operations | Current owner and behavior |

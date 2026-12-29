@@ -16,4 +16,14 @@ Pass the verified bearer to Profile and respect its authorization result. An Aut
 
 Auth no longer serves the eight profile and username operations documented in [R3](R3-handoff.md). Do not restore them through flags or historical rollout scripts. Legacy Login's protected `/profile` handler reads account ID and email only. Keep contact projections subject to Profile authorization. Anonymous Chat requires bilateral consent, Auth disclosure authorization and a successful Profile projection. Never substitute an account email or a legacy Auth column.
 
-The two Auth Prisma clients still omit the nine legacy fields. Physical retirement needs a separately reviewed migration, client regeneration and qualification of current and historical consumers. Historical events, policies, migrations and retained records remain subject to their original obligations. R5A makes no database changes.
+## R5B closeout
+
+Auth's active User model has no public handle, display, avatar, pronoun or Profile onboarding fields. The application and safety clients read the account model directly. The generated client must match `prisma/auth.schema.prisma`. Run `npm run prisma:generate:runtime` in `services/personal-email-signup-backend` after updating an existing checkout, then rebuild before starting Auth.
+
+A new install uses the current model. Publishing R4B did not migrate existing databases. Follow the [R4B storage guidance](R6B-consumers.md#r4b-storage-retirement) for a separately approved upgrade. The R2 snapshot and old migrations describe historical states. In particular, do not run the standalone `20251007_add_identity_fields.sql` or `20251008_add_normalized_username.sql` on current databases. They would recreate retired columns.
+
+## Regression checks
+
+From the signup service, run `npm run test:unit -- --runInBand`. The ownership tests inspect generated field names, mapped columns and the old onboarding enum. The registered application tests require the retired routes to return 404 and keep the account policy route protected. The PostgreSQL identity suite also checks a default account read against a disposable database.
+
+Preserve the identity lifecycle outbox, contact discovery consent, Chat provisioning and safety checks. Historical events, policies, migrations and retained records remain subject to their original obligations.

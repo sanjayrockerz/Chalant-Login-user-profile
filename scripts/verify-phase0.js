@@ -54,7 +54,7 @@ if (!quarantinedGuard.includes('ServiceUnavailableException') || !quarantinedGua
 }
 for (const retired of ['user/profile.controller.ts', 'user/username.controller.ts',
   'user/username-api.controller.ts', 'routes/username.routes.ts', 'user/user.controller.ts',
-  'user/canonical-profile.service.ts', 'user/reserved-usernames.service.ts',
+  'identity/profile-contract.ts', 'user/canonical-profile.service.ts', 'user/reserved-usernames.service.ts',
   'validation/normalizers/username.normalizer.ts', 'validation/normalizers/display-name.normalizer.ts']) {
   if (fs.existsSync(path.join(r2, 'src', retired))) fail('Retired Auth profile implementation returned: ' + retired);
 }

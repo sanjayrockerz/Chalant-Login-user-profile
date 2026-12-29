@@ -1,5 +1,7 @@
 # AUTH-UP-R2 · Authentication without social usernames
 
+> **Historical record.** This snapshot predates Auth profile storage retirement. See the [current ownership and migration guidance](R5A-ownership.md#r5b-closeout).
+
 R2 changes canonical login and registration. The independent Profile service owns the handle chosen during setup. Duplicate Auth profile endpoints remain available for the later R3 transition. R2 does not remove those writers or drop their remaining columns.
 
 ## Scope and adoption
