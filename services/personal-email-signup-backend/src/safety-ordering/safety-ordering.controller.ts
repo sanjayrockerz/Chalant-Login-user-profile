@@ -26,6 +26,7 @@ import {
 import {
   HistoryIdentityReservationDto,
   HistoryReadReservationDto,
+  ArmHistoryReadDto,
 } from "./history-read.dto";
 import { SafetyCaller, SafetyOrderingService } from "./safety-ordering.service";
 import { SafetyServiceCredentialVerifier } from "./safety-service-credential-verifier";
@@ -126,6 +127,23 @@ export class SafetyOrderingController {
       "safety:operations:history-identity:reserve",
     );
     return this.safety.reserveHistoryIdentity(caller, body);
+  }
+
+  @Post(":operationId/arm-history-read")
+  @HttpCode(HttpStatus.OK)
+  async armHistoryRead(
+    @Param("operationId", new ParseUUIDPipe()) operationId: string,
+    @Body() body: ArmHistoryReadDto,
+    @Headers() headers: Record<string, string | string[] | undefined>,
+  ) {
+    const caller = await this.authorize(
+      "POST",
+      `${BASE_PATH}/${operationId}/arm-history-read`,
+      body,
+      headers,
+      "safety:operations:history:settle",
+    );
+    return this.safety.armHistoryRead(caller, operationId, body.bindingHash);
   }
 
   @Post(":operationId/settle-history-read")

@@ -40,13 +40,14 @@ describe("ordered Auth historical identity", () => {
     process.env = previousEnv;
   });
 
-  function fixture() {
+  function fixture(display = false) {
     const iat = Math.floor(Date.now() / 1000);
     const input: HistoryIdentityReservationDto = {
       operationId: "00000000-0000-4000-8000-000000000001",
       requesterSubject: "00000000-0000-4000-8000-000000000002",
       sessionId: "00000000-0000-4000-8000-000000000003",
       scope: "identity",
+      ...(display ? { display: true } : {}),
       pageHash: "b".repeat(64),
       rooms: [
         {
@@ -90,8 +91,14 @@ describe("ordered Auth historical identity", () => {
           expiresAt: new Date((iat + 15) * 1000),
         }),
       },
+      $queryRaw: jest.fn().mockResolvedValue([
+        { subject: input.requesterSubject, pending: false },
+        { subject: counterpart, pending: false },
+      ]),
       safetyOperation: {
+        findUnique: jest.fn(),
         findUniqueOrThrow: jest.fn(),
+        findFirst: jest.fn().mockResolvedValue(null),
         update: jest.fn(),
       },
       safetyOperationWaiter: { deleteMany: jest.fn() },
@@ -128,8 +135,14 @@ describe("ordered Auth historical identity", () => {
       state: "HELD",
       callerServiceId: "chat-backend-service",
       fenceEpochs,
-      requestMetadata: { policy: "HISTORY_IDENTITY_V1", bindingHash },
+      requestMetadata: {
+        policy: "HISTORY_IDENTITY_V1",
+        bindingHash,
+        sessionId: input.sessionId,
+        requesterSubject: input.requesterSubject,
+      },
       resourceKeys,
+      subjects: [input.requesterSubject, counterpart],
       sourceRevisions: { visibilityRevision: revision, iat, exp: iat + 15 },
     };
     const create = jest
@@ -148,6 +161,7 @@ describe("ordered Auth historical identity", () => {
       .mockResolvedValue(undefined);
     jest.spyOn(internal, "advanceWaiters").mockResolvedValue(undefined);
     verifyHistoryRead.mockResolvedValue({ state: "PENDING", bindingHash });
+    tx.safetyOperation.findUnique.mockResolvedValue(locked);
     tx.safetyOperation.findUniqueOrThrow.mockResolvedValue(locked);
     const receipt = {
       operationId: input.operationId,
@@ -165,6 +179,7 @@ describe("ordered Auth historical identity", () => {
       release,
       receipt,
       locked,
+      bindingHash,
       iat,
     };
   }
@@ -203,6 +218,201 @@ describe("ordered Auth historical identity", () => {
         },
       ],
     ]);
+  });
+
+  it("binds requested display projection into the signed identity grant", async () => {
+    const { service, input, locked } = fixture(true);
+    const { token } = await service.reserveHistoryIdentity(
+      caller(scopes.reserve),
+      input,
+    );
+    const grant = jwt.verify(token, keys.publicKey, {
+      algorithms: ["RS256"],
+      audience: "chat-history-identity",
+      issuer: "chalant-auth-safety-ordering",
+    });
+    expect(grant).toMatchObject({ display: true, scope: "identity" });
+    expect(locked.requestMetadata).toMatchObject({
+      policy: "HISTORY_IDENTITY_V1",
+    });
+  });
+
+  it("denies accepted lifecycle protection at grant and rechecks revocation at dispatch", async () => {
+    const { service, input, tx, locked, bindingHash } = fixture();
+    tx.$queryRaw.mockResolvedValueOnce(
+      locked.subjects.map((subject) => ({ subject, pending: true })),
+    );
+    await expect(
+      service.reserveHistoryIdentity(caller(scopes.reserve), input),
+    ).rejects.toThrow("History account access");
+    locked.state = "CHECKED";
+    tx.identitySession.findUnique.mockResolvedValueOnce({
+      userId: input.requesterSubject,
+      revokedAt: new Date(),
+      expiresAt: new Date(Date.now() + 5000),
+    });
+    await expect(
+      service.armHistoryRead(
+        caller(scopes.settle),
+        input.operationId,
+        bindingHash,
+      ),
+    ).rejects.toThrow("History session");
+    expect(tx.safetyOperation.update).not.toHaveBeenCalled();
+  });
+
+  it("arms a checked history operation only while its exact fence and authorization window remain current", async () => {
+    const { service, input, tx, locked, bindingHash } = fixture();
+    locked.state = "CHECKED";
+    locked.sourceRevisions = {
+      visibilityRevision: revision,
+      iat: 1,
+      exp: 9_999_999_999,
+    };
+    const resources = locked.resourceKeys.map((resource_key) => ({
+      resource_key,
+      owner_operation_id: input.operationId,
+      fence_epoch: 1n,
+    }));
+    const internal = service as unknown as {
+      lockResources: jest.Mock;
+      lockOperation: jest.Mock;
+    };
+    internal.lockResources.mockResolvedValue(resources);
+    internal.lockOperation.mockResolvedValue(locked);
+    await expect(
+      service.armHistoryRead(
+        caller(scopes.settle),
+        input.operationId,
+        bindingHash,
+      ),
+    ).resolves.toEqual({
+      operationId: input.operationId,
+      bindingHash: bindingHash,
+      armed: true,
+    });
+    expect(tx.safetyOperation.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          sourceRevisions: {
+            ...locked.sourceRevisions,
+            dispatchArm: { bindingHash, armed: true },
+          },
+        },
+      }),
+    );
+  });
+
+  it("rejects arming when an accepted BLOCK already owns the ordering boundary", async () => {
+    const { service, input, locked, bindingHash, tx } = fixture();
+    locked.state = "CHECKED";
+    locked.sourceRevisions = {
+      visibilityRevision: revision,
+      iat: 1,
+      exp: 9_999_999_999,
+    };
+    tx.safetyOperation.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: "accepted-block" });
+    const internal = service as unknown as {
+      lockResources: jest.Mock;
+      lockOperation: jest.Mock;
+    };
+    internal.lockResources.mockResolvedValue(
+      locked.resourceKeys.map((resource_key) => ({
+        resource_key,
+        owner_operation_id: input.operationId,
+        fence_epoch: 1n,
+      })),
+    );
+    internal.lockOperation.mockResolvedValue(locked);
+    await expect(
+      service.armHistoryRead(
+        caller(scopes.settle),
+        input.operationId,
+        bindingHash,
+      ),
+    ).rejects.toThrow("protective operation already owns");
+    expect(tx.safetyOperation.update).not.toHaveBeenCalled();
+  });
+
+  it("rejects protective acceptance after an arm and allows it after settlement", async () => {
+    const { service, input } = fixture();
+    const internal = service as unknown as {
+      assertNoArmedHistoryDispatch: (
+        tx: unknown,
+        type: string,
+        subjects: string[],
+      ) => Promise<void>;
+    };
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: input.operationId }]),
+    };
+    await expect(
+      internal.assertNoArmedHistoryDispatch(tx, "BLOCK", [
+        input.requesterSubject,
+      ]),
+    ).rejects.toThrow("conflicts with an armed history dispatch");
+    tx.$queryRaw.mockResolvedValueOnce([]);
+    await expect(
+      internal.assertNoArmedHistoryDispatch(tx, "BLOCK", [
+        input.requesterSubject,
+      ]),
+    ).resolves.toBeUndefined();
+  });
+
+  it("rejects stale resource epochs before arming", async () => {
+    const { service, input, locked, bindingHash } = fixture();
+    locked.state = "CHECKED";
+    locked.sourceRevisions = {
+      visibilityRevision: revision,
+      iat: 1,
+      exp: 9_999_999_999,
+    };
+    const internal = service as unknown as {
+      lockResources: jest.Mock;
+      lockOperation: jest.Mock;
+    };
+    internal.lockResources.mockResolvedValue(
+      locked.resourceKeys.map((resource_key) => ({
+        resource_key,
+        owner_operation_id: input.operationId,
+        fence_epoch: 2n,
+      })),
+    );
+    internal.lockOperation.mockResolvedValue(locked);
+    await expect(
+      service.armHistoryRead(
+        caller(scopes.settle),
+        input.operationId,
+        bindingHash,
+      ),
+    ).rejects.toThrow("ownership is unavailable");
+  });
+
+  it("rejects expired checked history authorization before arming", async () => {
+    const { service, input, locked, bindingHash } = fixture();
+    locked.state = "CHECKED";
+    locked.sourceRevisions = { visibilityRevision: revision, iat: 1, exp: 2 };
+    const internal = service as unknown as {
+      lockResources: jest.Mock;
+      lockOperation: jest.Mock;
+    };
+    internal.lockResources.mockResolvedValue(
+      locked.resourceKeys.map((resource_key) => ({
+        resource_key,
+        owner_operation_id: input.operationId,
+        fence_epoch: 1n,
+      })),
+    );
+    internal.lockOperation.mockResolvedValue(locked);
+    await expect(
+      service.armHistoryRead(
+        caller(scopes.settle),
+        input.operationId,
+        bindingHash,
+      ),
+    ).rejects.toThrow("authorization expired");
   });
 
   it("requires the explicit identity feature, distinct scope and one room", async () => {

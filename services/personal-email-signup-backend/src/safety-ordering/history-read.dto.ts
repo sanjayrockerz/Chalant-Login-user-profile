@@ -5,6 +5,8 @@ import {
   IsArray,
   IsDateString,
   IsIn,
+  IsBoolean,
+  IsOptional,
   IsUUID,
   Matches,
   ValidateNested,
@@ -50,4 +52,13 @@ export class HistoryReadReservationDto extends HistoryReservationBinding {
 export class HistoryIdentityReservationDto extends HistoryReservationBinding {
   @IsIn(["identity"])
   scope!: "identity";
+
+  @IsOptional()
+  @IsBoolean()
+  display?: boolean;
+}
+
+export class ArmHistoryReadDto {
+  @Matches(/^[a-f0-9]{64}$/)
+  bindingHash!: string;
 }

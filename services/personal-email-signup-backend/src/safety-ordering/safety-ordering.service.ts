@@ -1439,6 +1439,9 @@ export class SafetyOrderingService implements OnModuleInit {
       requesterSubject,
       sessionId: input.sessionId.toLowerCase(),
       scope: input.scope,
+      ...(input.scope === "identity" && input.display === true
+        ? { display: true }
+        : {}),
       pageHash: input.pageHash,
       rooms,
     };
@@ -1510,7 +1513,12 @@ export class SafetyOrderingService implements OnModuleInit {
         subjects,
         commandHash: bindingHash,
       },
-      { policy, bindingHash },
+      {
+        policy,
+        bindingHash,
+        sessionId: binding.sessionId,
+        requesterSubject: binding.requesterSubject,
+      },
       resourceKeys,
     );
     if (operation.state !== "HELD") {
@@ -1559,6 +1567,7 @@ export class SafetyOrderingService implements OnModuleInit {
       ) {
         throw new ConflictException("History resource ownership changed");
       }
+      await this.assertHistoryProtectionClear(tx, subjects);
       const accounts = await tx.user.findMany({
         where: { id: { in: subjects } },
         select: {
@@ -1636,6 +1645,132 @@ export class SafetyOrderingService implements OnModuleInit {
         subject: binding.requesterSubject,
       }),
     };
+  }
+
+  private async assertHistoryProtectionClear(
+    tx: Prisma.TransactionClient,
+    subjects: string[],
+  ) {
+    const checks = await tx.$queryRaw<
+      Array<{ subject: string; pending: boolean }>
+    >`
+      SELECT subject,public.auth_pending_protective(subject) AS pending
+      FROM unnest(${subjects}::uuid[]) AS requested(subject)`;
+    if (
+      checks.length !== subjects.length ||
+      checks.some((row) => row.pending !== false)
+    )
+      throw new ForbiddenException("History account access is unavailable");
+  }
+
+  async armHistoryRead(
+    caller: SafetyCaller,
+    operationId: string,
+    bindingHash: string,
+  ) {
+    this.historyReadKey(caller, "settle");
+    return this.prisma.$transaction(async (tx) => {
+      const operation = await tx.safetyOperation.findUnique({
+        where: { id: operationId },
+      });
+      if (
+        !operation ||
+        operation.operationType !== "HISTORY_READ" ||
+        operation.callerServiceId !== caller.id
+      )
+        throw new NotFoundException("History operation was not found");
+      const resources = await this.lockResources(tx, operation.resourceKeys);
+      await this.lockOperation(tx, operationId);
+      const locked = await tx.safetyOperation.findUniqueOrThrow({
+        where: { id: operationId },
+      });
+      const metadata = this.jsonRecord(locked.requestMetadata);
+      // Retain typed grant times, account revisions and pair evidence for terminal settlement.
+      const revisions = isRecord(locked.sourceRevisions)
+        ? locked.sourceRevisions
+        : {};
+      const iat = revisions.iat;
+      const exp = revisions.exp;
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      if (
+        typeof iat !== "number" ||
+        typeof exp !== "number" ||
+        !Number.isSafeInteger(iat) ||
+        !Number.isSafeInteger(exp) ||
+        nowSeconds < iat ||
+        nowSeconds >= exp
+      )
+        throw new ConflictException("History dispatch authorization expired");
+      if (
+        locked.state !== "CHECKED" ||
+        metadata.bindingHash !== bindingHash ||
+        !this.sameJson(locked.resourceKeys, operation.resourceKeys) ||
+        resources.length !== operation.resourceKeys.length ||
+        resources.some(
+          (row) =>
+            row.owner_operation_id !== operationId ||
+            this.jsonRecord(locked.fenceEpochs)[row.resource_key] !==
+              row.fence_epoch.toString(),
+        )
+      )
+        throw new ConflictException(
+          "Checked history binding or ownership is unavailable",
+        );
+      const accounts = await tx.user.findMany({
+        where: { id: { in: locked.subjects } },
+        select: { id: true, accountStatus: true, isVerified: true },
+      });
+      const session = metadata.sessionId
+        ? await tx.identitySession.findUnique({
+            where: { id: metadata.sessionId },
+            select: { userId: true, revokedAt: true, expiresAt: true },
+          })
+        : null;
+      if (
+        !session ||
+        session.userId !== metadata.requesterSubject ||
+        session.revokedAt !== null ||
+        session.expiresAt.getTime() <= Date.now()
+      )
+        throw new ForbiddenException("History session is unavailable");
+      const deletion = await tx.safetyOperation.findFirst({
+        where: {
+          operationType: "ACCOUNT_MUTATION",
+          callerServiceId: "auth-account-lifecycle",
+          state: { in: ["REQUESTED", "HELD", "RECOVERY_REQUIRED"] },
+          resourceKeys: { hasSome: locked.resourceKeys },
+          requestMetadata: { path: ["purpose"], equals: "ACCOUNT_DELETION_V1" },
+        },
+      });
+      if (
+        accounts.length !== locked.subjects.length ||
+        accounts.some((a) => a.accountStatus !== "ACTIVE" || !a.isVerified) ||
+        deletion
+      )
+        throw new ForbiddenException("History account access is unavailable");
+      const pendingProtective = await tx.safetyOperation.findFirst({
+        where: {
+          operationType: { in: ["ACCOUNT_MUTATION", "BLOCK"] },
+          state: { in: ["REQUESTED", "HELD", "RECOVERY_REQUIRED", "CHECKED"] },
+          resourceKeys: { hasSome: locked.resourceKeys },
+        },
+      });
+      if (pendingProtective)
+        throw new ConflictException(
+          "A protective operation already owns the history ordering boundary",
+        );
+      await this.assertHistoryProtectionClear(tx, locked.subjects);
+      const arm = { bindingHash, armed: true };
+      if (revisions.dispatchArm && !this.sameJson(revisions.dispatchArm, arm))
+        throw new ConflictException("History dispatch arm binding changed");
+      await tx.safetyOperation.update({
+        where: { id: operationId },
+        data: {
+          sourceRevisions: this.jsonValue({ ...revisions, dispatchArm: arm }),
+        },
+      });
+      return { operationId, bindingHash, armed: true };
+    }, TRANSACTION_OPTIONS);
   }
 
   async settleHistoryRead(caller: SafetyCaller, operationId: string) {
@@ -1802,6 +1937,25 @@ export class SafetyOrderingService implements OnModuleInit {
     return { operationId, state: "FINALIZED" };
   }
 
+  private async assertNoArmedHistoryDispatch(
+    tx: Prisma.TransactionClient,
+    type: SafetyOperationType,
+    resourceKeys: string[],
+  ) {
+    if (type !== "ACCOUNT_MUTATION" && type !== "BLOCK") return;
+    const armed = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT op.id FROM safety_resources resource
+      JOIN safety_operations op ON op.id=resource.owner_operation_id
+      WHERE resource.resource_key=ANY(${resourceKeys}::text[])
+        AND op.operation_type::text = 'HISTORY_READ' AND op.state = 'CHECKED'
+        AND op.source_revisions->'dispatchArm'->>'armed' = 'true'
+      LIMIT 1`;
+    if (armed.length)
+      throw new ConflictException(
+        "Protective operation conflicts with an armed history dispatch",
+      );
+  }
+
   private async createOperation(
     caller: SafetyCaller,
     input: Omit<CreateSafetyOperationDto, "type"> & {
@@ -1915,6 +2069,10 @@ export class SafetyOrderingService implements OnModuleInit {
           where: { id: input.operationId },
           data: { waiterTickets },
         });
+        // Do not durably accept a protective request while an exact history
+        // handoff is armed. Ticket allocation above holds the same account
+        // resource rows used by the arm transition, so this check is serialized.
+        await this.assertNoArmedHistoryDispatch(tx, type, resourceKeys);
         // A crash after allocating a waiter must leave a recoverable authorization.
         if (accept && !(await accept(tx)))
           throw new ConflictException(
