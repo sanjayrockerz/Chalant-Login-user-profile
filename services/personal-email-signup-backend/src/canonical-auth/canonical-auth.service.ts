@@ -38,7 +38,7 @@ import {
   persistSessionRevokedEvent,
 } from "./auth-lifecycle-event";
 
-import { enabled } from "./lifecycle-transport";
+import { enabled, localAuthReads } from "./lifecycle-transport";
 import { localWorkload } from "./auth-workload";
 
 type PrincipalRow = {
@@ -1196,7 +1196,29 @@ export class CanonicalAuthService {
       select: { authSubject: true },
     });
     if (tombstone) throw new UnauthorizedException("Invalid credentials");
-    const pending = await this.prisma.$queryRaw<Array<{ restricted: boolean }>>`
+    // Only canonical session references can use the indexed UUID lookup.
+    // Keep the original semantics for optional and noncanonical inputs.
+    // Active event and eligibility already use the same closing snapshot.
+    const compact =
+      typeof sessionId === "string" &&
+      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(sessionId) &&
+      localAuthReads();
+    const pending = compact
+      ? await this.prisma.$queryRaw<Array<{ restricted: boolean }>>`
+          SELECT NOT EXISTS (
+            SELECT 1 FROM public.auth_lifecycle_current c
+            JOIN public.identity_sessions i ON i.user_id=c.subject
+            WHERE c.subject=${subject}::uuid AND c.event->>'state'='ACTIVE'
+              AND c.eligible AND i.id=${sessionId}::uuid
+              AND i.revoked_at IS NULL AND i.expires_at>(clock_timestamp() AT TIME ZONE 'UTC')
+          ) OR EXISTS (
+            SELECT 1 FROM public.safety_operations
+            WHERE subjects @> ARRAY[${subject}::uuid]
+              AND request_metadata->>'purpose' = 'ACCOUNT_DELETION_V1'
+              AND state IN ('REQUESTED', 'HELD', 'RECOVERY_REQUIRED')
+          ) AS restricted
+        `
+      : await this.prisma.$queryRaw<Array<{ restricted: boolean }>>`
       SELECT NOT EXISTS (SELECT 1 FROM public.auth_lifecycle_current WHERE subject=${subject}::uuid
                          AND event->>'state'='ACTIVE')
         OR (${sessionId ?? null}::text IS NOT NULL AND NOT EXISTS (
@@ -1211,7 +1233,7 @@ export class CanonicalAuthService {
            AND state IN ('REQUESTED', 'HELD', 'RECOVERY_REQUIRED')
       ) AS restricted
     `;
-    if (pending[0]?.restricted !== false) {
+    if (pending.length !== 1 || pending[0]?.restricted !== false) {
       throw new UnauthorizedException("Invalid credentials");
     }
   }

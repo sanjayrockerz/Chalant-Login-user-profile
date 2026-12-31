@@ -217,7 +217,9 @@ function lifecycleFixture() {
     seen.add(nonce);
     return Promise.resolve(fresh);
   });
-  const query = jest.fn().mockResolvedValue({ rows: [{ subject }] });
+  const query = jest
+    .fn<Promise<{ rows: Array<{ subject: string }> }>, [unknown, unknown]>()
+    .mockResolvedValue({ rows: [{ subject }] });
   Object.assign(delivery, { db: { query } });
   const controller = new LifecycleAuthorityController(delivery);
   const sign = (operation?: string, from = "profile") => {
@@ -468,4 +470,32 @@ it("derives recovery from the stored block type, verified caller, audience and p
     ["REQUIRED_PROTECTIVE_RECOVERY", "P0"],
     ["PROFILE_BLOCK", "P0"],
   ]);
+});
+
+it("prepares immutable current SQL locally but revalidates config, nonce and each observation", async () => {
+  const old = process.env;
+  try {
+    process.env = { ...old, AUTH_LOCAL_READS_V2: "true" };
+    const { controller, sign, claim, query } = lifecycleFixture();
+    const first = sign("HOME_PAGE_READ");
+    await controller.current(first);
+    await expect(controller.current(first)).rejects.toThrow(
+      UnauthorizedException,
+    );
+    await controller.current(sign("HOME_PAGE_READ"));
+    expect(query).toHaveBeenCalledTimes(2);
+    const calls = query.mock.calls;
+    expect(calls[0][0]).toMatchObject({ name: "auth-current-v3" });
+    expect(calls[0][0]).toHaveProperty(
+      "text",
+      expect.stringContaining("public.auth_lifecycle_current"),
+    );
+    expect(calls[0][1]).toEqual([[subject]]);
+    expect(claim).toHaveBeenCalledTimes(3);
+    process.env.ACCOUNT_LIFECYCLE_KEYS = "{}";
+    await expect(controller.current(sign())).rejects.toThrow();
+    expect(query).toHaveBeenCalledTimes(2);
+  } finally {
+    process.env = old;
+  }
 });

@@ -22,6 +22,7 @@ import {
   digest,
   enabled,
   lifecyclePost,
+  localAuthReads,
   receive,
 } from "./lifecycle-transport";
 
@@ -59,6 +60,27 @@ export function validReceipt(
     ["applied", "duplicate", "gap", "conflict"].some((v) => v === input.outcome)
   );
 }
+// statement_timestamp is stable enough for nonce_expiry. Keep the live
+// clock check as well. Nonces expiring during this statement can wait for
+// the next claim. Every request still attempts its own unique insertion.
+function indexedNonceExpiry() {
+  const value = process.env.AUTH_INDEXED_NONCES_LOCAL;
+  if (value === undefined || value === "false") return false;
+  if (
+    value !== "true" ||
+    process.env.ACCOUNT_LIFECYCLE_V3_ENABLED !== "true" ||
+    !["test", "development"].includes(process.env.NODE_ENV || "")
+  )
+    throw Error("AUTH_INDEXED_NONCES_LOCAL requires local lifecycle v3");
+  return true;
+}
+
+const indexedClaim = `WITH expired AS (
+  DELETE FROM auth_lifecycle.nonce
+  WHERE expires < statement_timestamp() AND expires < clock_timestamp()
+) INSERT INTO auth_lifecycle.nonce(id) VALUES($1) ON CONFLICT DO NOTHING`;
+const originalClaim =
+  "WITH expired AS (DELETE FROM auth_lifecycle.nonce WHERE expires < clock_timestamp()) INSERT INTO auth_lifecycle.nonce(id) VALUES($1) ON CONFLICT DO NOTHING";
 @Injectable()
 export class LifecycleDelivery {
   constructor(private readonly safety: AuthSafetyPrismaService) {}
@@ -68,6 +90,7 @@ export class LifecycleDelivery {
   private lastScheduledAt?: number;
   private readonly log = new Logger(LifecycleDelivery.name);
   async onModuleInit() {
+    indexedNonceExpiry();
     if (!enabled()) return;
     const connectionString = process.env.AUTH_LIFECYCLE_DATABASE_URL;
     if (
@@ -283,7 +306,7 @@ export class LifecycleDelivery {
   async claim(id: string) {
     const started = performance.now();
     const r = await this.pool().query(
-      "WITH expired AS (DELETE FROM auth_lifecycle.nonce WHERE expires < clock_timestamp()) INSERT INTO auth_lifecycle.nonce(id) VALUES($1) ON CONFLICT DO NOTHING",
+      indexedNonceExpiry() ? indexedClaim : originalClaim,
       [id],
     );
     metrics.record(
@@ -364,8 +387,10 @@ export class LifecycleDelivery {
       metrics.increment("eligibilitySubjects", input.subjects.length);
       const started = performance.now();
       try {
+        const text =
+          "SELECT subject,revision::float8 AS revision,eligible FROM public.auth_lifecycle_current WHERE subject=ANY($1::uuid[]) ORDER BY subject";
         const { rows } = await db.query<Row>(
-          "SELECT subject,revision::float8 AS revision,eligible FROM public.auth_lifecycle_current WHERE subject=ANY($1::uuid[]) ORDER BY subject",
+          localAuthReads() ? { name: "auth-current-v3", text } : text,
           [input.subjects],
         );
         requireLiveRead(workload, request);

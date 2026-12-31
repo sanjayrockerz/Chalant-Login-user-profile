@@ -323,6 +323,58 @@ describe("CanonicalAuthService canonical access token validation", () => {
     });
   });
 
+  it("keeps separate opening, tombstone and closing session evidence on the local path", async () => {
+    const env = process.env;
+    try {
+      process.env = {
+        ...env,
+        NODE_ENV: "test",
+        ACCOUNT_LIFECYCLE_V3_ENABLED: "true",
+        AUTH_LOCAL_READS_V2: "true",
+      };
+      const { service, prisma } = await createValidationService();
+      await expect(
+        service.authenticateAccessTokenContext("signed.jwt"),
+      ).resolves.toMatchObject({ sessionId });
+      const raw = prisma.$queryRaw.mock;
+      const tombstone =
+        prisma.accountDeletionTombstone.findUnique.mock.invocationCallOrder[0];
+      expect(raw.invocationCallOrder[0]).toBeLessThan(tombstone);
+      expect(tombstone).toBeLessThan(raw.invocationCallOrder[1]);
+      const sql = raw.calls[1][0].join("?");
+      expect(sql.match(/public\.auth_lifecycle_current/g)).toHaveLength(1);
+      for (const part of [
+        "c.event->>'state'='ACTIVE'",
+        "c.eligible",
+        "i.id=?::uuid",
+        "i.user_id=c.subject",
+        "i.revoked_at IS NULL",
+        "clock_timestamp()",
+        "ACCOUNT_DELETION_V1",
+        "RECOVERY_REQUIRED",
+      ])
+        expect(sql).toContain(part);
+      for (const closing of [
+        [],
+        [{ restricted: true }],
+        [{ restricted: false }, { restricted: true }],
+      ]) {
+        prisma.$queryRaw
+          .mockResolvedValueOnce([row])
+          .mockResolvedValueOnce(closing);
+        await expect(
+          service.authenticateAccessTokenContext("signed.jwt"),
+        ).rejects.toThrow(UnauthorizedException);
+      }
+      process.env.NODE_ENV = "production";
+      await expect(
+        service.authenticateAccessTokenContext("signed.jwt"),
+      ).rejects.toThrow(ServiceUnavailableException);
+    } finally {
+      process.env = env;
+    }
+  });
+
   it("rejects tokens without a numeric expiry", async () => {
     const { service } = await createValidationService({
       verify: jest.fn().mockReturnValue({

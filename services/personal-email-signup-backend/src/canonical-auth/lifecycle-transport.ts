@@ -46,16 +46,30 @@ const routes: Record<string, [string, string]> = {
   reconcile: ["operator", "profile"],
   snapshot: ["operator", "auth"],
 };
-export function enabled() {
+export function localAuthReads() {
+  const value = process.env.AUTH_LOCAL_READS_V2;
+  if (value === undefined || value === "false") return false;
+  if (
+    value !== "true" ||
+    process.env.ACCOUNT_LIFECYCLE_V3_ENABLED !== "true" ||
+    !["test", "development"].includes(process.env.NODE_ENV || "")
+  )
+    throw Error("AUTH_LOCAL_READS_V2 requires local lifecycle v3");
+  return true;
+}
+
+function activeRegistry() {
   const flag = process.env.ACCOUNT_LIFECYCLE_V3_ENABLED;
-  if (!flag || flag === "false") return false;
+  if (!flag || flag === "false") return;
   if (
     flag !== "true" ||
     !["test", "development"].includes(process.env.NODE_ENV || "")
   )
     throw Error("Invalid lifecycle environment");
-  registry();
-  return true;
+  return registry();
+}
+export function enabled() {
+  return !!activeRegistry();
 }
 type Envelope = {
   v: 3;
@@ -143,11 +157,13 @@ export async function receive(
   claim: (nonce: string) => Promise<boolean>,
   execute: (body: unknown, verifiedSender: string) => Promise<unknown>,
 ) {
-  if (!enabled() || !Object.prototype.hasOwnProperty.call(routes, purpose))
+  // Validate once per incoming envelope. Never reuse keys across requests.
+  const active = activeRegistry();
+  if (!active || !Object.prototype.hasOwnProperty.call(routes, purpose))
     throw new NotFoundException();
   const [principal, to] = routes[purpose];
   let from = principal;
-  const config = registry();
+  const config = localAuthReads() ? active : registry();
   let ring = config.legacy;
   if (
     purpose === "current" ||

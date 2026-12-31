@@ -92,3 +92,45 @@ it("rejects pending protection even when the committed state already allows stor
     process.env = env;
   }
 });
+
+it("restricts the cleanup change to local lifecycle claims and retains conflict denial", async () => {
+  const env = process.env;
+  try {
+    process.env = {
+      ...env,
+      NODE_ENV: "test",
+      ACCOUNT_LIFECYCLE_V3_ENABLED: "true",
+    };
+    const query = jest
+      .fn<Promise<{ rowCount: number }>, [string, string[]]>()
+      .mockResolvedValueOnce({ rowCount: 1 })
+      .mockResolvedValueOnce({ rowCount: 0 })
+      .mockRejectedValueOnce(new Error("interrupted"));
+    const delivery = new LifecycleDelivery({} as never);
+    Object.assign(delivery, { db: { query } });
+    const id = "00000000-0000-4000-8000-000000000001";
+    delete process.env.AUTH_INDEXED_NONCES_LOCAL;
+    await expect(delivery.claim(id)).resolves.toBe(true);
+    const calls = query.mock.calls;
+    expect(calls[0][0]).not.toContain("statement_timestamp()");
+    process.env.AUTH_INDEXED_NONCES_LOCAL = "true";
+    await expect(delivery.claim(id)).resolves.toBe(false);
+    const [sql, values] = calls[1];
+    expect(sql).toContain(
+      "expires < statement_timestamp() AND expires < clock_timestamp()",
+    );
+    expect(sql).toContain(
+      "INSERT INTO auth_lifecycle.nonce(id) VALUES($1) ON CONFLICT DO NOTHING",
+    );
+    expect(values).toEqual([id]);
+    await expect(delivery.claim(id)).rejects.toThrow("interrupted");
+    process.env.NODE_ENV = "production";
+    await expect(delivery.onModuleInit()).rejects.toThrow("requires local");
+    process.env.NODE_ENV = "development";
+    process.env.ACCOUNT_LIFECYCLE_V3_ENABLED = "false";
+    await expect(delivery.onModuleInit()).rejects.toThrow("requires local");
+    expect(query).toHaveBeenCalledTimes(3);
+  } finally {
+    process.env = env;
+  }
+});
