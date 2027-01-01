@@ -1,0 +1,3 @@
+# Community–Home Feed work only
+
+For CHF engineering in this repository, start at Community master [engineering state](https://github.com/bigdaddyhara/Community-group-chat/blob/master/docs/chf/engineering-memory/ENGINEERING-STATE.md) and follow the [continuity instructions](https://github.com/bigdaddyhara/Community-group-chat/blob/master/docs/chf/engineering-memory/AGENTS.md). Read the decisions, performance baseline, unfinished optimizations and roadmap before selecting changes. Reconcile the actual owner revisions, local edits, runtime and active work after any handoff. Preserve adverse evidence and update the applicable Community records with each material publication. These instructions do not apply to unrelated work.
